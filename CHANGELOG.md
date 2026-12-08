@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved.
+- Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
+- The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
+
+### Fixed
+
+- Importing `SecretManagement.CyberArk` no longer shadows `Get-Secret`, `Set-Secret`, `Remove-Secret`, `Get-SecretInfo` and `Test-SecretVault` from `Microsoft.PowerShell.SecretManagement`.
+- Non-terminating errors from `Get-CCPCredential` and `Get-AIMCredential` (CredentialRetriever 4.x) are now reported instead of silently returning nothing.
+- README: `Get-Secret` example uses `-Vault`; removed the unsupported "omit `-Name`" instruction; documented the REST session runspace limitation.
+
+### Security
+
+- A non-boolean string such as `'0'` or `'no'` for `SkipCertificateCheck` or `UseDefaultCredentials` no longer enables the switch.
+
+### CI
+
+- Added a Windows PowerShell 5.1 leg; every leg asserts its PowerShell edition. The baseline leg pins SecretManagement 1.1.2 and CredentialRetriever 4.0.0.
+- The public-cmdlet integration test runs on Windows PowerShell 5.1 and checks that the SecretManagement registry is isolated before registering any vault.
+- Devcontainer moved from Debian 10 to `devcontainers/base:bookworm` with the PowerShell feature.
+
 ## [2.0.0] - 2026-10-23
 
 ### Breaking changes
