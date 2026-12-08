@@ -80,7 +80,7 @@ Specify `REST` as the `ConnectionType` and the PVWA address as `BaseURI`. The va
 | `AuthType` | `CyberArk` (default), `LDAP`, or `Windows` (integrated authentication as the current Windows identity). Other values are rejected. |
 | `AuthUserName` | Login name for `CyberArk` and `LDAP`. It is separate from the `userName` account default used by `Set-Secret`. |
 | `PVWAAppName` | Optional PVWA application name, passed to `New-PASSession -PVWAAppName`. |
-| `SkipCertificateCheck` | Optional boolean; when true, `New-PASSession -SkipCertificateCheck` (lab use only, see the warning above). |
+| `SkipCertificateCheck` | Not supported with `BaseURI`: `true` is rejected with an error (unlock, every operation and `Test-SecretVault`), `false` is accepted. psPAS keeps certificate bypass outside its session (module state on PowerShell 7, process-wide policy on Windows PowerShell 5.1) and does not restore it per session, so it would also apply to other vaults. Trust the PVWA certificate instead. |
 
 Password logins (`CyberArk`, `LDAP`) are started with `Unlock-SecretVault`. The password is used once for `New-PASSession` and is not kept; only the resulting session is kept, per vault, in memory.
 
@@ -106,9 +106,9 @@ Unlock-SecretVault -Name CyberArk -Password $Login.Password -ErrorAction Stop
 ```
 
 - Until it is unlocked, a password-mode vault writes "Vault 'CyberArk' is locked. Run Unlock-SecretVault ..." and never uses any other session. A failed unlock throws and leaves the vault locked, also when it had a session before.
-- Sessions live only in the current PowerShell process; unlock again in every new process, and after changing the vault's authentication parameters.
+- Sessions live only in the current PowerShell process; unlock again in every new process, and after changing the vault's authentication parameters. Only the scheme and host name of `BaseURI` are compared case-insensitively; a different case in the path, `PVWAAppName` or `AuthUserName` counts as a change.
 - **Expiry:** when CyberArk rejects the session (HTTP 401), the session is discarded and the command writes an error asking you to run `Unlock-SecretVault` again. Nothing is retried for password logins. 403, network and server errors are reported as they are.
-- **Windows:** no unlock is needed; the vault logs in with `New-PASSession -UseDefaultCredentials` (the identity running PowerShell) on first use. After a 401 it logs in again once and repeats the command once. `Unlock-SecretVault` also works and starts a fresh session (the password is ignored).
+- **Windows:** no unlock is needed; the vault logs in with `New-PASSession -UseDefaultCredentials` (the identity running PowerShell) on first use. After a 401 from a read-only call (account lookup, `Get-SecretInfo` listing, the `Test-SecretVault` check) it logs in again once and repeats the command once. A 401 from a call with side effects (password retrieval, adding, updating or removing an account) is not repeated: the session is discarded and the command writes an error asking you to run it again, which logs in anew. `Unlock-SecretVault` also works and starts a fresh session (the password is ignored).
 - `Unregister-SecretVault` discards the vault's session.
 
 Without `BaseURI` the vault keeps its previous behaviour and uses whatever psPAS session exists in the vault's runspace; through the public cmdlets there is none, so commands write 'Failed to get PASSession. Run New-PASSession again.'
