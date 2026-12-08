@@ -35,63 +35,64 @@ function Get-Secret {
                 }
             }
 
-            if (-not (Test-PASSession)) { return }
+            $Credential = Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
+                if ($PASAccount) {
+                    $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
+                    try {
+                        $Account = Get-PASAccount -id $PASAccount.Id
+                    } catch {
+                        Write-RestError $_ "Failed to look up account '$Name'"
+                        return
+                    }
+                    if ($VaultSafe -and -not ($Account.safeName -ieq $VaultSafe)) {
+                        Write-Error "Account '$Name' is not in the vault's safe '$VaultSafe'. Not retrieving the password."
+                        return
+                    }
+                } else {
+                    $GetPASAccountParameters = @{
+                        search = $Name
+                    }
+                    $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
+                    if ($VaultSafe) { $GetPASAccountParameters.Add('safeName', $VaultSafe) }
 
-            if ($PASAccount) {
-                $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
+                    try {
+                        $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $VaultSafe)
+                    } catch {
+                        Write-RestError $_ "Failed to look up account '$Name'"
+                        return
+                    }
+
+                    if ($results.Count -eq 0) {
+                        return $null
+                    }
+                    if ($results.Count -gt 1) {
+                        $message = "Found $($results.Count) accounts named '$Name'. Use a unique name or the PASAccount parameter."
+                        Write-Error $message
+                        return
+                    }
+                    $Account = $results[0]
+                }
+
+                $GetPASAccountPasswordParameters = @{
+                    AccountId = $Account.Id
+                }
+                if ($AdditionalParameters.Reason) { $GetPASAccountPasswordParameters.Add('Reason', $AdditionalParameters.Reason) }
+                if ($AdditionalParameters.TicketingSystem) { $GetPASAccountPasswordParameters.Add('TicketingSystem', $AdditionalParameters.TicketingSystem) }
+                if ($AdditionalParameters.TicketId) { $GetPASAccountPasswordParameters.Add('TicketId', $AdditionalParameters.TicketId) }
+                if ($AdditionalParameters.Version) { $GetPASAccountPasswordParameters.Add('Version', $AdditionalParameters.Version) }
+                if ($AdditionalParameters.ActionType) { $GetPASAccountPasswordParameters.Add('ActionType', $AdditionalParameters.ActionType) }
+                if ($IsUse) { $GetPASAccountPasswordParameters.Add('isUse', $true) }
+                if ($AdditionalParameters.Machine) { $GetPASAccountPasswordParameters.Add('Machine', $AdditionalParameters.Machine) }
+
                 try {
-                    $Account = Get-PASAccount -id $PASAccount.Id
+                    $AccountSecret = Get-PASAccountPassword @GetPASAccountPasswordParameters
+                    New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList $Account.userName, $AccountSecret.ToSecureString()
                 } catch {
-                    Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
+                    Write-RestError $_ "Failed to retrieve the password for account '$Name'"
                     return
                 }
-                if ($VaultSafe -and -not ($Account.safeName -ieq $VaultSafe)) {
-                    Write-Error "Account '$Name' is not in the vault's safe '$VaultSafe'. Not retrieving the password."
-                    return
-                }
-            } else {
-                $GetPASAccountParameters = @{
-                    search = $Name
-                }
-                $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
-                if ($VaultSafe) { $GetPASAccountParameters.Add('safeName', $VaultSafe) }
-
-                try {
-                    $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $VaultSafe)
-                } catch {
-                    Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
-                    return
-                }
-
-                if ($results.Count -eq 0) {
-                    return $null
-                }
-                if ($results.Count -gt 1) {
-                    $message = "Found $($results.Count) accounts named '$Name'. Use a unique name or the PASAccount parameter."
-                    Write-Error $message
-                    return
-                }
-                $Account = $results[0]
             }
-
-            $GetPASAccountPasswordParameters = @{
-                AccountId = $Account.Id
-            }
-            if ($AdditionalParameters.Reason) { $GetPASAccountPasswordParameters.Add('Reason', $AdditionalParameters.Reason) }
-            if ($AdditionalParameters.TicketingSystem) { $GetPASAccountPasswordParameters.Add('TicketingSystem', $AdditionalParameters.TicketingSystem) }
-            if ($AdditionalParameters.TicketId) { $GetPASAccountPasswordParameters.Add('TicketId', $AdditionalParameters.TicketId) }
-            if ($AdditionalParameters.Version) { $GetPASAccountPasswordParameters.Add('Version', $AdditionalParameters.Version) }
-            if ($AdditionalParameters.ActionType) { $GetPASAccountPasswordParameters.Add('ActionType', $AdditionalParameters.ActionType) }
-            if ($IsUse) { $GetPASAccountPasswordParameters.Add('isUse', $true) }
-            if ($AdditionalParameters.Machine) { $GetPASAccountPasswordParameters.Add('Machine', $AdditionalParameters.Machine) }
-
-            try {
-                $AccountSecret = Get-PASAccountPassword @GetPASAccountPasswordParameters
-                $Credential = New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList $Account.userName, $AccountSecret.ToSecureString()
-            } catch {
-                Write-Error "Failed to retrieve the password for account '$Name': $($_.Exception.Message)"
-                return
-            }
+            if ($null -eq $Credential) { return }
         }
 
         default {
@@ -155,25 +156,26 @@ function Get-SecretInfo {
             }
         }
         'REST' {
-            if (-not (Test-PASSession)) { return }
             $Keys = $RestKeys
-
-            # Search with the longest non-wildcard fragment, then apply the real wildcard match locally.
-            # Character classes and backtick escapes make the literal fragments unreliable, so skip the prefilter then.
-            $SearchText = $null
-            if ($Filter -notmatch '[\[`]') {
-                $SearchText = [regex]::Split($Filter, '[*?\[\]]') | Sort-Object -Property Length -Descending | Select-Object -First 1
-            }
-            $GetPASAccountParameters = @{}
-            if ($SearchText) { $GetPASAccountParameters.search = $SearchText }
-            $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
-            if ($VaultSafe) { $GetPASAccountParameters.safeName = $VaultSafe }
-            try {
-                $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -like $Filter } | Select-AccountInVaultSafe -SafeName $VaultSafe)
-            } catch {
-                Write-Error "Failed to look up accounts matching '$Filter': $($_.Exception.Message)"
-                return
-            }
+            $results = @(Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
+                # Search with the longest non-wildcard fragment, then apply the real wildcard match locally.
+                # Character classes and backtick escapes make the literal fragments unreliable, so skip the prefilter then.
+                $SearchText = $null
+                if ($Filter -notmatch '[\[`]') {
+                    $SearchText = [regex]::Split($Filter, '[*?\[\]]') | Sort-Object -Property Length -Descending | Select-Object -First 1
+                }
+                $GetPASAccountParameters = @{}
+                if ($SearchText) { $GetPASAccountParameters.search = $SearchText }
+                $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
+                if ($VaultSafe) { $GetPASAccountParameters.safeName = $VaultSafe }
+                try {
+                    $Found = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -like $Filter } | Select-AccountInVaultSafe -SafeName $VaultSafe)
+                } catch {
+                    Write-RestError $_ "Failed to look up accounts matching '$Filter'"
+                    return
+                }
+                $Found
+            })
         }
         Default {
             Write-Error "ConnectionType $($AdditionalParameters.ConnectionType) is not supported"
@@ -249,31 +251,31 @@ function Remove-Secret {
             return
         }
         'REST' {
-            if (-not (Test-PASSession)) { return }
+            Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
+                $GetPASAccountParameters = @{ search = "$Name" }
+                $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
+                if ($VaultSafe) { $GetPASAccountParameters.safeName = $VaultSafe }
+                try {
+                    $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $PSItem.name -eq $Name } | Select-AccountInVaultSafe -SafeName $VaultSafe)
+                } catch {
+                    Write-RestError $_ "Failed to look up account '$Name'"
+                    return
+                }
 
-            $GetPASAccountParameters = @{ search = "$Name" }
-            $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
-            if ($VaultSafe) { $GetPASAccountParameters.safeName = $VaultSafe }
-            try {
-                $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $PSItem.name -eq $Name } | Select-AccountInVaultSafe -SafeName $VaultSafe)
-            } catch {
-                Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
-                return
-            }
+                if ($results.Count -eq 0) {
+                    Write-Error "No account found with name $Name. Not deleting anything."
+                    return
+                } elseif ($results.Count -gt 1) {
+                    Write-Error "Multiple accounts found with name $Name. Not deleting anything."
+                    return
+                }
 
-            if ($results.Count -eq 0) {
-                Write-Error "No account found with name $Name. Not deleting anything."
-                return
-            } elseif ($results.Count -gt 1) {
-                Write-Error "Multiple accounts found with name $Name. Not deleting anything."
-                return
-            }
-
-            try {
-                Remove-PASAccount -id $results[0].Id
-            } catch {
-                Write-Error "Failed to remove account '$Name': $($_.Exception.Message)"
-                return
+                try {
+                    Remove-PASAccount -id $results[0].Id
+                } catch {
+                    Write-RestError $_ "Failed to remove account '$Name'"
+                    return
+                }
             }
         }
         Default {
@@ -334,45 +336,45 @@ function Set-Secret {
                 return
             }
 
-            if (-not (Test-PASSession)) { return }
-
-            # Set-Secret replaces an existing secret: look the name up exactly within the target safe
-            if ($Name) {
-                try {
-                    $results = @(Get-PASAccount -search $Name -safeName $Resolved.SafeName | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $Resolved.SafeName)
-                } catch {
-                    Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
-                    return
-                }
-                if ($results.Count -gt 1) {
-                    Write-Error "Found $($results.Count) accounts named '$Name' in safe '$($Resolved.SafeName)'. Not adding or updating anything."
-                    return
-                }
-                if ($results.Count -eq 1) {
-                    # Only the stored secret is updated (in the Vault, no CPM); other account properties are left unchanged
+            Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
+                # Set-Secret replaces an existing secret: look the name up exactly within the target safe
+                if ($Name) {
                     try {
-                        $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
+                        $results = @(Get-PASAccount -search $Name -safeName $Resolved.SafeName | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $Resolved.SafeName)
                     } catch {
-                        Write-Error "Failed to update the secret of account '$Name': $($_.Exception.Message)"
+                        Write-RestError $_ "Failed to look up account '$Name'"
+                        return
                     }
+                    if ($results.Count -gt 1) {
+                        Write-Error "Found $($results.Count) accounts named '$Name' in safe '$($Resolved.SafeName)'. Not adding or updating anything."
+                        return
+                    }
+                    if ($results.Count -eq 1) {
+                        # Only the stored secret is updated (in the Vault, no CPM); other account properties are left unchanged
+                        try {
+                            $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
+                        } catch {
+                            Write-RestError $_ "Failed to update the secret of account '$Name'"
+                        }
+                        return
+                    }
+                }
+
+                $AddPASAccountParameters = @{
+                    SafeName   = $Resolved.SafeName
+                    PlatformId = $Resolved.PlatformId
+                }
+                if ($Name) { $AddPASAccountParameters.Add('name', $Name) }
+                if ($Resolved.ContainsKey('userName')) { $AddPASAccountParameters.Add('userName', $Resolved.userName) }
+                if ($Resolved.ContainsKey('address')) { $AddPASAccountParameters.Add('address', $Resolved.address) }
+                if ($SecretValue) { $AddPASAccountParameters.Add('secret', $SecretValue) }
+
+                try {
+                    $null = Add-PASAccount @AddPASAccountParameters
+                } catch {
+                    Write-RestError $_ "Failed to add account '$Name'"
                     return
                 }
-            }
-
-            $AddPASAccountParameters = @{
-                SafeName   = $Resolved.SafeName
-                PlatformId = $Resolved.PlatformId
-            }
-            if ($Name) { $AddPASAccountParameters.Add('name', $Name) }
-            if ($Resolved.ContainsKey('userName')) { $AddPASAccountParameters.Add('userName', $Resolved.userName) }
-            if ($Resolved.ContainsKey('address')) { $AddPASAccountParameters.Add('address', $Resolved.address) }
-            if ($SecretValue) { $AddPASAccountParameters.Add('secret', $SecretValue) }
-
-            try {
-                $null = Add-PASAccount @AddPASAccountParameters
-            } catch {
-                Write-Error "Failed to add account '$Name': $($_.Exception.Message)"
-                return
             }
         }
         Default {
@@ -439,13 +441,269 @@ function Test-SecretVault {
             return $true
         }
         'REST' {
-            return (Test-PASSession)
+            try {
+                $Config = Get-RestAuthConfig -AdditionalParameters $AdditionalParameters
+            } catch {
+                Write-Error $_.Exception.Message
+                return $false
+            }
+            if ($null -eq $Config) { return (Test-PASSession) }
+            # A small authenticated read-only call under the vault's own session (Windows logs in if needed)
+            $Result = @(Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
+                try {
+                    $null = Get-PASLoggedOnUser -ErrorAction Stop
+                } catch {
+                    Write-RestError $_ "Failed to verify the CyberArk session of vault '$VaultName'"
+                    return
+                }
+                $true
+            })
+            return ($Result.Count -eq 1 -and $Result[0] -eq $true)
         }
         Default {
             Write-Error "ConnectionType $($AdditionalParameters.ConnectionType) is not supported"
             return $false
         }
     }
+}
+
+# REST sessions owned by this extension, per registered vault name: @{ Fingerprint; Session }. Only psPAS session
+# snapshots are kept, never login credentials. Never output or log these.
+$script:VaultSessions = @{}
+$script:ManagedSession = $false
+$script:SessionInvalidRaised = $false
+
+function Unlock-SecretVault {
+    [CmdletBinding()]
+    param (
+        [SecureString] $Password,
+        [string] $VaultName,
+        [hashtable] $AdditionalParameters
+    )
+
+    if ($AdditionalParameters.ConnectionType -ne 'REST') { throw 'Unlock-SecretVault is only supported for ConnectionType REST.' }
+    $Config = Get-RestAuthConfig -AdditionalParameters $AdditionalParameters
+    if ($null -eq $Config) { throw "Unlock-SecretVault requires the vault parameter 'BaseURI'." }
+
+    # A failed unlock must not leave an earlier session of this vault usable
+    $script:VaultSessions.Remove($VaultName)
+    try {
+        $Session = New-VaultRestSession -Config $Config -Password $Password
+    } catch {
+        throw "Failed to unlock vault '$VaultName': $($_.Exception.Message)"
+    }
+    Set-VaultSession -VaultName $VaultName -Config $Config -Session $Session
+}
+
+function Unregister-SecretVault {
+    [CmdletBinding()]
+    param (
+        [string] $VaultName,
+        [hashtable] $AdditionalParameters
+    )
+
+    $script:VaultSessions.Remove($VaultName)
+}
+
+function Get-RestAuthConfig {
+    # Validated REST authentication settings, or $null without BaseURI (the ambient psPAS session is used then).
+    # Throws on invalid configuration, naming the parameter but not secret values.
+    param ([hashtable] $AdditionalParameters)
+
+    $BaseURI = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'BaseURI'
+    if ($null -eq $BaseURI) { return $null }
+    $Uri = $null
+    if (-not [Uri]::TryCreate("$BaseURI", [UriKind]::Absolute, [ref] $Uri) -or $Uri.Scheme -ne 'https') {
+        throw "Vault parameter 'BaseURI' must be an absolute https:// address."
+    }
+
+    $AuthType = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthType'
+    if ($null -eq $AuthType) { $AuthType = 'CyberArk' }
+    $AuthType = 'CyberArk', 'LDAP', 'Windows' | Where-Object { $_ -ieq "$AuthType" }
+    if (-not $AuthType) { throw "Vault parameter 'AuthType' must be CyberArk, LDAP or Windows." }
+
+    $AuthUserName = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthUserName'
+    if ($AuthType -ne 'Windows' -and $null -eq $AuthUserName) { throw "Vault parameter 'AuthUserName' is required for AuthType $AuthType." }
+
+    $SkipCertificateCheck = $false
+    $SkipValue = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'SkipCertificateCheck'
+    if ($null -ne $SkipValue) { $SkipCertificateCheck = ConvertTo-VaultBoolean -Name 'SkipCertificateCheck' -Value $SkipValue }
+
+    $Config = [PSCustomObject]@{
+        BaseURI              = "$BaseURI".TrimEnd('/')
+        AuthType             = $AuthType
+        AuthUserName         = if ($AuthType -eq 'Windows') { $null } else { "$AuthUserName" }
+        PVWAAppName          = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'PVWAAppName'
+        SkipCertificateCheck = $SkipCertificateCheck
+        Fingerprint          = $null
+    }
+    # A session belongs to this exact configuration; any change makes the vault locked again
+    $Config.Fingerprint = (@($Config.BaseURI, $Config.AuthType, $Config.AuthUserName, $Config.PVWAAppName, $Config.SkipCertificateCheck) -join "`n").ToLowerInvariant()
+    $Config
+}
+
+function New-VaultRestSession {
+    # Logs in with psPAS for one vault and returns a snapshot of the new session; the previous ambient psPAS session is
+    # restored afterwards. Throws on failure.
+    param ($Config, [SecureString] $Password)
+
+    $Parameters = @{ BaseURI = $Config.BaseURI }
+    if ($Config.AuthType -eq 'Windows') {
+        # psPAS 'integrated' parameter set: logs on as the current identity; -type is not part of that set
+        $Parameters.UseDefaultCredentials = $true
+    } else {
+        if ($null -eq $Password) { throw 'A password is required.' }
+        $Parameters.Credential = New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList $Config.AuthUserName, $Password
+        $Parameters.type = $Config.AuthType
+    }
+    if ($Config.PVWAAppName) { $Parameters.PVWAAppName = $Config.PVWAAppName }
+    if ($Config.SkipCertificateCheck) { $Parameters.SkipCertificateCheck = $true }
+
+    $Previous = Get-AmbientPASSession
+    try {
+        $null = New-PASSession @Parameters -ErrorAction Stop
+        $Session = Get-PASSession -ErrorAction Stop
+    } finally {
+        $Parameters.Clear()
+        if ($null -ne $Previous) { Use-PASSession -Session $Previous }
+    }
+    if ($null -eq $Session -or -not $Session.BaseURI) { throw 'psPAS returned no session after logging in.' }
+    Remove-SessionResponseData -Session $Session
+    $Session
+}
+
+function Get-AmbientPASSession {
+    try { Get-PASSession -ErrorAction Stop } catch { $null }
+}
+
+function Remove-SessionResponseData {
+    # psPAS keeps the last command, its results (possibly a retrieved password) and the last error in session state;
+    # none of that is needed to reuse the session.
+    param ($Session)
+    foreach ($Key in 'LastCommand', 'LastCommandResults', 'LastError') {
+        if ($Session -is [System.Collections.IDictionary]) {
+            if ($Session.Contains($Key)) { $Session[$Key] = $null }
+        } elseif ($null -ne $Session.PSObject.Properties[$Key]) {
+            $Session.$Key = $null
+        }
+    }
+}
+
+function Set-VaultSession {
+    param ([string] $VaultName, $Config, $Session)
+    $script:VaultSessions[$VaultName] = @{ Fingerprint = $Config.Fingerprint; Session = $Session }
+}
+
+function Get-VaultSession {
+    # The vault's own session for exactly this configuration, else $null. A session from another configuration is dropped.
+    param ([string] $VaultName, $Config)
+    $Entry = $script:VaultSessions[$VaultName]
+    if ($null -eq $Entry) { return $null }
+    if ($Entry.Fingerprint -ne $Config.Fingerprint) {
+        $script:VaultSessions.Remove($VaultName)
+        return $null
+    }
+    $Entry.Session
+}
+
+function Invoke-VaultRestOperation {
+    # Runs a REST operation. Without BaseURI it uses the ambient psPAS session as before. With BaseURI it runs under
+    # this vault's own session only (never the ambient or another vault's), recaptures that session afterwards and
+    # restores the previous ambient session. Windows logs in when needed and re-authenticates once after a 401;
+    # password modes report a 401 as "unlock again". The operation reports psPAS failures through Write-RestError.
+    param ([string] $VaultName, [hashtable] $AdditionalParameters, [scriptblock] $Operation)
+
+    # Local names are prefixed: $Operation runs in a child scope and reads the calling function's variables.
+    try {
+        $SmcaConfig = Get-RestAuthConfig -AdditionalParameters $AdditionalParameters
+    } catch {
+        Write-Error $_.Exception.Message
+        return
+    }
+    if ($null -eq $SmcaConfig) {
+        if (-not (Test-PASSession)) { return }
+        & $Operation
+        return
+    }
+
+    $SmcaUnlockHint = "Run Unlock-SecretVault -Name '$VaultName' to log in."
+    for ($SmcaAttempt = 1; $SmcaAttempt -le 2; $SmcaAttempt++) {
+        $SmcaSession = Get-VaultSession -VaultName $VaultName -Config $SmcaConfig
+        if ($null -eq $SmcaSession) {
+            if ($SmcaConfig.AuthType -ne 'Windows') {
+                Write-Error "Vault '$VaultName' is locked. $SmcaUnlockHint"
+                return
+            }
+            try {
+                $SmcaSession = New-VaultRestSession -Config $SmcaConfig
+            } catch {
+                Write-Error "Failed to log in to CyberArk for vault '$VaultName': $($_.Exception.Message)"
+                return
+            }
+            Set-VaultSession -VaultName $VaultName -Config $SmcaConfig -Session $SmcaSession
+        }
+
+        $SmcaPrevious = Get-AmbientPASSession
+        $SmcaInvalid = $false
+        $script:SessionInvalidRaised = $false
+        $script:ManagedSession = $true
+        try {
+            Use-PASSession -Session $SmcaSession
+            & $Operation
+        } catch {
+            if (-not $script:SessionInvalidRaised) { throw }
+            $SmcaInvalid = $true
+        } finally {
+            $script:ManagedSession = $false
+            if (-not $SmcaInvalid -and $script:VaultSessions.ContainsKey($VaultName)) {
+                $SmcaUpdated = Get-AmbientPASSession
+                if ($null -ne $SmcaUpdated -and $SmcaUpdated.BaseURI) {
+                    Remove-SessionResponseData -Session $SmcaUpdated
+                    $script:VaultSessions[$VaultName].Session = $SmcaUpdated
+                }
+            }
+            if ($null -ne $SmcaPrevious) { Use-PASSession -Session $SmcaPrevious }
+        }
+        if (-not $SmcaInvalid) { return }
+
+        $script:VaultSessions.Remove($VaultName)
+        if ($SmcaConfig.AuthType -ne 'Windows') {
+            Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again."
+            return
+        }
+    }
+    Write-Error "CyberArk rejected the session of vault '$VaultName' again after logging in."
+}
+
+function Write-RestError {
+    # Reports a failed psPAS call. Under a vault's own session a confirmed invalid session (HTTP 401) is raised to
+    # Invoke-VaultRestOperation instead, which invalidates the session.
+    param ($ErrorRecord, [string] $Message)
+    if ($script:ManagedSession -and (Test-InvalidSessionError -ErrorRecord $ErrorRecord)) {
+        $script:SessionInvalidRaised = $true
+        throw 'The CyberArk session is no longer valid.'
+    }
+    Write-Error "${Message}: $($ErrorRecord.Exception.Message)"
+}
+
+function Test-InvalidSessionError {
+    # True only for HTTP 401: a status code on the web exception (psPAS keeps the original error as TargetObject) or
+    # psPAS's "[401] ..." message. 403, network and server errors are not treated as an invalid session.
+    param ($ErrorRecord)
+    $Records = @($ErrorRecord)
+    if ($ErrorRecord.TargetObject -is [System.Management.Automation.ErrorRecord]) { $Records += $ErrorRecord.TargetObject }
+    foreach ($Record in $Records) {
+        $Exception = $Record.Exception
+        while ($null -ne $Exception) {
+            $Response = $Exception.PSObject.Properties['Response']
+            if ($null -ne $Response -and $null -ne $Response.Value) {
+                try { if ([int] $Response.Value.StatusCode -eq 401) { return $true } } catch { $null = $_ }
+            }
+            $Exception = $Exception.InnerException
+        }
+        if ("$($Record.Exception.Message)" -match '^\s*\[401\]') { return $true }
+    }
+    return $false
 }
 
 function Test-PASSession {

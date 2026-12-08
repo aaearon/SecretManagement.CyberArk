@@ -32,6 +32,8 @@ if ($Out.Reason) {
 }
 $Out.Isolated = $true
 
+# A stand-in psPAS (Fixtures/FakePsPAS) comes first on the module path, so the extension runspace loads it instead of psPAS.
+$env:PSModulePath = (Join-Path $TestsRoot 'Fixtures/FakePsPAS') + [IO.Path]::PathSeparator + $env:PSModulePath
 Import-Module Microsoft.PowerShell.SecretManagement
 $SM = 'Microsoft.PowerShell.SecretManagement'
 
@@ -49,6 +51,26 @@ $Out.SetWithoutSafe = "$E2"
 $Out.PublicGetSecretHasPASAccount = (Get-Command "$SM\Get-Secret").Parameters.ContainsKey('PASAccount')
 $Out.Echo = @(Get-Content -LiteralPath $env:ECHOVAULT_LOG | ConvertFrom-Json)
 
+# REST authentication through public Unlock-SecretVault; the stand-in psPAS rejects the password 'bad'
+$Unlock = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthType = 'LDAP'; AuthUserName = 'alice'; SafeName = 'S'}
+Register-SecretVault -Name 'CyberArk.UnlockTest' -ModuleName "$TestsRoot/../../SecretManagement.CyberArk" -VaultParameters $Unlock
+$null = & "$SM\Get-Secret" -Vault 'CyberArk.UnlockTest' -Name acct -ErrorAction SilentlyContinue -ErrorVariable E3
+$Out.GetBeforeUnlock = "$E3"
+$Out.UnlockOutput = @(& "$SM\Unlock-SecretVault" -Name 'CyberArk.UnlockTest' -Password (ConvertTo-SecureString 'good' -AsPlainText -Force)).Count
+$Cred = & "$SM\Get-Secret" -Vault 'CyberArk.UnlockTest' -Name acct -ErrorAction SilentlyContinue -ErrorVariable E4
+$Out.GetAfterUnlock = if ($Cred) { $Cred.GetNetworkCredential().Password }
+$Out.GetAfterUnlockError = "$E4"
+$Out.TestAfterUnlock = & "$SM\Test-SecretVault" -Name 'CyberArk.UnlockTest' -ErrorAction SilentlyContinue
+try {
+    & "$SM\Unlock-SecretVault" -Name 'CyberArk.UnlockTest' -Password (ConvertTo-SecureString 'bad' -AsPlainText -Force) -ErrorAction Stop
+    $Out.FailedUnlock = 'no error'
+} catch {
+    $Out.FailedUnlock = "$_"
+}
+$null = & "$SM\Get-Secret" -Vault 'CyberArk.UnlockTest' -Name acct -ErrorAction SilentlyContinue -ErrorVariable E5
+$Out.GetAfterFailedUnlock = "$E5"
+
+Unregister-SecretVault -Name 'CyberArk.UnlockTest'
 Unregister-SecretVault -Name 'CyberArk.PublicTest'
 Unregister-SecretVault -Name 'Echo.PublicTest'
 $Out | ConvertTo-Json -Depth 5 -Compress

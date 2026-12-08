@@ -1,0 +1,32 @@
+# Test fixture: a minimal stand-in for psPAS, used by the public-cmdlet harness where Pester mocks cannot reach the
+# SecretManagement extension runspace. Logins with the password 'bad' fail; every account password names the session
+# user, so tests can see which session a call ran under.
+function New-Session ([string] $BaseURI, [string] $User) {
+    [PSCustomObject]@{ PSTypeName = 'psPAS.CyberArk.Vault.Session'; BaseURI = $BaseURI; User = $User }
+}
+$script:psPASSession = New-Session -BaseURI $null -User $null
+
+function New-PASSession {
+    [CmdletBinding()]
+    param ([pscredential] $Credential, [string] $BaseURI, [string] $type, [switch] $UseDefaultCredentials, [string] $PVWAAppName, [switch] $SkipCertificateCheck)
+    if ($Credential -and $Credential.GetNetworkCredential().Password -eq 'bad') { throw '[401] Authentication failure for User' }
+    $User = if ($Credential) { $Credential.UserName } else { 'WINUSER' }
+    $script:psPASSession = New-Session -BaseURI $BaseURI -User $User
+}
+function Get-PASSession { [CmdletBinding()] param () $script:psPASSession.PSObject.Copy() }
+function Use-PASSession { [CmdletBinding()] param ([Parameter(Mandatory)] [psTypeName('psPAS.CyberArk.Vault.Session')] $Session) $script:psPASSession = $Session }
+function Assert-Session { if (-not $script:psPASSession.BaseURI) { throw 'Invalid URI: The hostname could not be parsed. Run New-PASSession' } }
+function Get-PASLoggedOnUser { [CmdletBinding()] param () Assert-Session; [PSCustomObject]@{ UserName = $script:psPASSession.User } }
+function Get-PASAccount {
+    [CmdletBinding()]
+    param ([string] $search, [string] $safeName, [string] $id)
+    Assert-Session
+    [PSCustomObject]@{ id = '1'; name = $search; userName = 'acctuser'; safeName = $safeName }
+}
+function Get-PASAccountPassword {
+    [CmdletBinding()]
+    param ([string] $AccountID)
+    Assert-Session
+    $Value = "$($script:psPASSession.User)@$($script:psPASSession.BaseURI)"
+    [PSCustomObject]@{ Value = $Value } | Add-Member -MemberType ScriptMethod -Name ToSecureString -Value { ConvertTo-SecureString $this.Value -AsPlainText -Force } -PassThru
+}

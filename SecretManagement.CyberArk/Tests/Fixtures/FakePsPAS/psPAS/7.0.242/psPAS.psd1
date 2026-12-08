@@ -1,0 +1,1 @@
+@{ ModuleVersion = '7.0.242'; GUID = '15a4a0f1-0d74-4a1f-a4e9-0c1b7b7e3f42'; RootModule = 'psPAS.psm1'; FunctionsToExport = 'New-PASSession', 'Get-PASSession', 'Use-PASSession', 'Get-PASLoggedOnUser', 'Get-PASAccount', 'Get-PASAccountPassword' }

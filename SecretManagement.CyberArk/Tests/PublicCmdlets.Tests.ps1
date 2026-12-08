@@ -83,6 +83,27 @@ Describe 'Public SecretManagement cmdlets' {
     }
 }
 
+Describe 'Public Unlock-SecretVault (REST, stand-in psPAS)' {
+    It 'reports the vault as locked before unlocking' {
+        Assert-Isolated
+        $Result.GetBeforeUnlock | Should -BeLike '*Unlock-SecretVault*' -Because $Stderr
+    }
+
+    It 'reaches the extension and keeps the session for a following public Get-Secret' {
+        Assert-Isolated
+        $Result.UnlockOutput | Should -Be 0
+        $Result.GetAfterUnlockError | Should -BeNullOrEmpty
+        $Result.GetAfterUnlock | Should -Be 'alice@https://pvwa.example'
+        $Result.TestAfterUnlock | Should -BeTrue
+    }
+
+    It 'propagates a failed unlock and locks the vault again' {
+        Assert-Isolated
+        $Result.FailedUnlock | Should -BeLike '*Authentication failure*'
+        $Result.GetAfterFailedUnlock | Should -BeLike '*Unlock-SecretVault*'
+    }
+}
+
 Describe 'Public cmdlets fixture isolation check' {
     It 'refuses to register vaults when the profile locations are not under PUBLICTEST_HOME' {
         $OtherHome = New-TempHome
