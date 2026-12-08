@@ -79,7 +79,6 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Security
 
-- REST `Set-Secret` errors no longer include raw exception text, which could contain the secret; they report only the HTTP status code and CyberArk error code, with the secret value redacted.
 - `Remove-Secret` can no longer delete an account on a substring match.
 - `Credential`/`Certificate` objects are no longer accepted as vault parameters (they cannot be persisted; `VaultParameters` are stored as plaintext JSON). The README warns that `SkipCertificateCheck = $true` disables TLS validation.
 - Metadata never includes secret values.
