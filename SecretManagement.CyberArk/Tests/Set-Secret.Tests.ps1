@@ -15,6 +15,7 @@ Describe 'Set-Secret' {
         BeforeAll {
             $VaultParams = @{ConnectionType = 'REST' }
             Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
         }
 
         It 'calls Add-PASAccount' {
@@ -37,6 +38,7 @@ Describe 'Set-Secret' {
     Context 'when connection method is REST and Metadata is supplied' {
         BeforeAll {
             Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
             $Plain = 'Zq9-UniqueSecretValue-81!'
             $Sec = ConvertTo-SecureString $Plain -AsPlainText -Force
             $Full = @{ SafeName = 'MSafe'; PlatformId = 'MPlat'; address = 'm.host'; userName = 'muser' }
@@ -198,6 +200,92 @@ Describe 'Set-Secret' {
             Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $SafeName -eq 'MSafe' -and $secret }
         }
 
+    }
+
+    Context 'when connection method is REST and the account may already exist' {
+        BeforeAll {
+            Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            $Plain = 'Up-8-NewSecretValue-42!'
+            $Sec = ConvertTo-SecureString $Plain -AsPlainText -Force
+            $Meta = @{ SafeName = 'MSafe'; PlatformId = 'MPlat'; address = 'm.host'; userName = 'muser' }
+            $Vp = @{ConnectionType = 'REST' }
+        }
+
+        BeforeEach {
+            Mock Add-PASAccount -MockWith { [PSCustomObject]@{ id = 'new_1'; name = 'n' } } -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith { [PSCustomObject]@{ result = 'ok' } } -ModuleName $ExtensionModule.Name
+            Mock Set-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+        }
+
+        It 'creates the account when none with that exact name exists in the safe' {
+            Mock Get-PASAccount -MockWith {
+                [PSCustomObject]@{ id = '1_1'; name = 'n-other'; safeName = 'MSafe' }
+                [PSCustomObject]@{ id = '1_2'; name = 'n'; safeName = 'OtherSafe' }
+            } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $search -eq 'n' -and $safeName -eq 'MSafe' }
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            $out | Should -BeNullOrEmpty
+        }
+
+        It 'updates the stored secret of the single matching account and does not add one' {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $AccountID -eq '12_3' -and $ChangeTask -and $NewCredentials -is [securestring] -and
+                [System.Net.NetworkCredential]::new('', $NewCredentials).Password -eq $Plain
+            }
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            $out | Should -BeNullOrEmpty
+        }
+
+        It 'updates with the password of a PSCredential secret' {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret ([pscredential]::new('cred-user', $Sec)) -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $AccountID -eq '12_3' -and [System.Net.NetworkCredential]::new('', $NewCredentials).Password -eq $Plain
+            }
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'updates with a string secret converted to a SecureString' {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret 'plain-pw' -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $NewCredentials -is [securestring] -and [System.Net.NetworkCredential]::new('', $NewCredentials).Password -eq 'plain-pw'
+            }
+        }
+
+        It 'writes an error and neither adds nor updates when several accounts match' {
+            Mock Get-PASAccount -MockWith {
+                [PSCustomObject]@{ id = '1_1'; name = 'n'; safeName = 'MSafe' }
+                [PSCustomObject]@{ id = '1_2'; name = 'n'; safeName = 'MSafe' }
+            } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike '*2 accounts*n*'
+            "$Err" | Should -Not -BeLike "*$Plain*"
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            $out | Should -BeNullOrEmpty
+        }
+
+        It 'writes an error and does not add when the lookup fails' {
+            Mock Get-PASAccount -MockWith { throw 'lookup broke' } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike '*lookup broke*'
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'writes an error without the secret when the update fails' {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith { throw 'update denied' } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike '*n*update denied*'
+            "$Err" | Should -Not -BeLike "*$Plain*"
+        }
     }
 
     Context 'when connection type is Credential Provider' {

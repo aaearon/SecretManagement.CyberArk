@@ -336,6 +336,29 @@ function Set-Secret {
 
             if (-not (Test-PASSession)) { return }
 
+            # Set-Secret replaces an existing secret: look the name up exactly within the target safe
+            if ($Name) {
+                try {
+                    $results = @(Get-PASAccount -search $Name -safeName $Resolved.SafeName | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $Resolved.SafeName)
+                } catch {
+                    Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
+                    return
+                }
+                if ($results.Count -gt 1) {
+                    Write-Error "Found $($results.Count) accounts named '$Name' in safe '$($Resolved.SafeName)'. Not adding or updating anything."
+                    return
+                }
+                if ($results.Count -eq 1) {
+                    # Only the stored secret is updated (in the Vault, no CPM); other account properties are left unchanged
+                    try {
+                        $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
+                    } catch {
+                        Write-Error "Failed to update the secret of account '$Name': $($_.Exception.Message)"
+                    }
+                    return
+                }
+            }
+
             $AddPASAccountParameters = @{
                 SafeName   = $Resolved.SafeName
                 PlatformId = $Resolved.PlatformId
@@ -346,7 +369,7 @@ function Set-Secret {
             if ($SecretValue) { $AddPASAccountParameters.Add('secret', $SecretValue) }
 
             try {
-                Add-PASAccount @AddPASAccountParameters
+                $null = Add-PASAccount @AddPASAccountParameters
             } catch {
                 Write-Error "Failed to add account '$Name': $($_.Exception.Message)"
                 return

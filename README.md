@@ -123,6 +123,8 @@ One vault can therefore serve any safe/platform. To avoid repeating values, regi
 
 The value passed to `-Name` is used as the `name` property of the account in CyberArk.
 
+If exactly one account with that exact `name` already exists in the target safe, `Set-Secret` replaces its stored secret in the Vault (`Invoke-PASCPMOperation -ChangeTask -NewCredentials`; the CPM does not change the password on the target system) instead of adding a new account. Only the secret is updated: `PlatformId`, `address`, `userName` and the `PSCredential` user name are not compared with or changed on an existing account. If no account matches, a new one is added; if several match, an error is written and nothing is added or updated. `-NoClobber` is enforced by SecretManagement before the extension is called. `Set-Secret` writes no output on success.
+
 ### Remove-Secret
 
 REST only. Deletes the single account whose `name` exactly matches `-Name` (case-insensitive). With zero or multiple exact matches it writes an error and deletes nothing; substring matches are ignored.

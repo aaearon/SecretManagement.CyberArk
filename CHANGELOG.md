@@ -9,11 +9,13 @@ All notable changes to this project are documented here. The format is based on 
 - Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved.
 - Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
 - The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
+- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. Other account properties are not changed. Several matching accounts write an error and nothing is added or updated.
 
 ### Fixed
 
 - Importing `SecretManagement.CyberArk` no longer shadows `Get-Secret`, `Set-Secret`, `Remove-Secret`, `Get-SecretInfo` and `Test-SecretVault` from `Microsoft.PowerShell.SecretManagement`.
 - Non-terminating errors from `Get-CCPCredential` and `Get-AIMCredential` (CredentialRetriever 4.x) are now reported instead of silently returning nothing.
+- REST `Set-Secret` no longer writes the `Add-PASAccount` result to the pipeline; it emits no output on success.
 - README: `Get-Secret` example uses `-Vault`; removed the unsupported "omit `-Name`" instruction; documented the REST session runspace limitation.
 
 ### Security
