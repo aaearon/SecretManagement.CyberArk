@@ -69,8 +69,10 @@ function Get-Secret {
                     $Account = $results[0]
                 }
 
+                # Passing the known user name stops psPAS from requesting the account again after the retrieval
                 $GetPASAccountPasswordParameters = @{
                     AccountId = $Account.Id
+                    UserName  = "$($Account.userName)"
                 }
                 if ($AdditionalParameters.Reason) { $GetPASAccountPasswordParameters.Add('Reason', $AdditionalParameters.Reason) }
                 if ($AdditionalParameters.TicketingSystem) { $GetPASAccountPasswordParameters.Add('TicketingSystem', $AdditionalParameters.TicketingSystem) }
@@ -84,7 +86,7 @@ function Get-Secret {
                     $AccountSecret = Get-PASAccountPassword @GetPASAccountPasswordParameters
                     New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList $Account.userName, $AccountSecret.ToSecureString()
                 } catch {
-                    Write-RestError $_ "Failed to retrieve the password for account '$Name'"
+                    Write-RestError $_ "Failed to retrieve the password for account '$Name'" -SideEffect
                     return
                 }
             }
@@ -269,7 +271,7 @@ function Remove-Secret {
                 try {
                     Remove-PASAccount -id $results[0].Id
                 } catch {
-                    Write-RestError $_ "Failed to remove account '$Name'"
+                    Write-RestError $_ "Failed to remove account '$Name'" -SideEffect
                     return
                 }
             }
@@ -362,7 +364,7 @@ function Set-Secret {
                         try {
                             $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
                         } catch {
-                            Write-RestError $_ "Failed to update the secret of account '$Name'" -Sanitize -Secret $SecretValue
+                            Write-RestError $_ "Failed to update the secret of account '$Name'" -Sanitize -Secret $SecretValue -SideEffect
                         }
                         return
                     }
@@ -380,7 +382,7 @@ function Set-Secret {
                 try {
                     $null = Add-PASAccount @AddPASAccountParameters
                 } catch {
-                    Write-RestError $_ "Failed to add account '$Name'" -Sanitize -Secret $SecretValue
+                    Write-RestError $_ "Failed to add account '$Name'" -Sanitize -Secret $SecretValue -SideEffect
                     return
                 }
             }
@@ -517,6 +519,7 @@ function Test-SecretVault {
 $script:VaultSessions = @{}
 $script:ManagedSession = $false
 $script:SessionInvalidRaised = $false
+$script:SessionInvalidSideEffect = $false
 
 function Unlock-SecretVault {
     [CmdletBinding()]
@@ -526,12 +529,12 @@ function Unlock-SecretVault {
         [hashtable] $AdditionalParameters
     )
 
+    # A failed unlock, including one rejected for invalid configuration, must not leave an earlier session usable
+    $script:VaultSessions.Remove($VaultName)
     if ($AdditionalParameters.ConnectionType -ne 'REST') { throw 'Unlock-SecretVault is only supported for ConnectionType REST.' }
     $Config = Get-RestAuthConfig -AdditionalParameters $AdditionalParameters
     if ($null -eq $Config) { throw "Unlock-SecretVault requires the vault parameter 'BaseURI'." }
 
-    # A failed unlock must not leave an earlier session of this vault usable
-    $script:VaultSessions.Remove($VaultName)
     try {
         $Session = New-VaultRestSession -Config $Config -Password $Password
     } catch {
@@ -570,20 +573,26 @@ function Get-RestAuthConfig {
     $AuthUserName = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthUserName'
     if ($AuthType -ne 'Windows' -and $null -eq $AuthUserName) { throw "Vault parameter 'AuthUserName' is required for AuthType $AuthType." }
 
-    $SkipCertificateCheck = $false
+    # psPAS keeps certificate bypass outside its session (module state on PowerShell 7, process-wide policy on 5.1)
+    # and Use-PASSession does not restore it, so it would leak into other vaults' requests
     $SkipValue = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'SkipCertificateCheck'
-    if ($null -ne $SkipValue) { $SkipCertificateCheck = ConvertTo-VaultBoolean -Name 'SkipCertificateCheck' -Value $SkipValue }
+    if ($null -ne $SkipValue -and (ConvertTo-VaultBoolean -Name 'SkipCertificateCheck' -Value $SkipValue)) {
+        throw "Vault parameter 'SkipCertificateCheck' is not supported with 'BaseURI': psPAS cannot scope certificate bypass to one vault. Trust the PVWA certificate instead."
+    }
 
     $Config = [PSCustomObject]@{
-        BaseURI              = "$BaseURI".TrimEnd('/')
-        AuthType             = $AuthType
-        AuthUserName         = if ($AuthType -eq 'Windows') { $null } else { "$AuthUserName" }
-        PVWAAppName          = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'PVWAAppName'
-        SkipCertificateCheck = $SkipCertificateCheck
-        Fingerprint          = $null
+        BaseURI      = "$BaseURI".TrimEnd('/')
+        AuthType     = $AuthType
+        AuthUserName = if ($AuthType -eq 'Windows') { $null } else { "$AuthUserName" }
+        PVWAAppName  = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'PVWAAppName'
+        Fingerprint  = $null
     }
-    # A session belongs to this exact configuration; any change makes the vault locked again
-    $Config.Fingerprint = (@($Config.BaseURI, $Config.AuthType, $Config.AuthUserName, $Config.PVWAAppName, $Config.SkipCertificateCheck) -join "`n").ToLowerInvariant()
+    # A session belongs to this exact configuration; any change makes the vault locked again. Only scheme and host are
+    # case-insensitive; path, PVWAAppName and AuthUserName keep their case. JSON keeps the parts unambiguous.
+    $Config.Fingerprint = ConvertTo-Json -Compress -InputObject @(
+        $Uri.Scheme.ToLowerInvariant(), $Uri.Host.ToLowerInvariant(), $Uri.Port, $Uri.PathAndQuery.TrimEnd('/'),
+        $Config.AuthType, $Config.AuthUserName, "$($Config.PVWAAppName)"
+    )
     $Config
 }
 
@@ -602,7 +611,6 @@ function New-VaultRestSession {
         $Parameters.type = $Config.AuthType
     }
     if ($Config.PVWAAppName) { $Parameters.PVWAAppName = $Config.PVWAAppName }
-    if ($Config.SkipCertificateCheck) { $Parameters.SkipCertificateCheck = $true }
 
     $Previous = Get-AmbientPASSession
     try {
@@ -644,7 +652,7 @@ function Get-VaultSession {
     param ([string] $VaultName, $Config)
     $Entry = $script:VaultSessions[$VaultName]
     if ($null -eq $Entry) { return $null }
-    if ($Entry.Fingerprint -ne $Config.Fingerprint) {
+    if (-not [string]::Equals($Entry.Fingerprint, $Config.Fingerprint, [StringComparison]::Ordinal)) {
         $script:VaultSessions.Remove($VaultName)
         return $null
     }
@@ -654,8 +662,10 @@ function Get-VaultSession {
 function Invoke-VaultRestOperation {
     # Runs a REST operation. Without BaseURI it uses the ambient psPAS session as before. With BaseURI it runs under
     # this vault's own session only (never the ambient or another vault's), recaptures that session afterwards and
-    # restores the previous ambient session. Windows logs in when needed and re-authenticates once after a 401;
-    # password modes report a 401 as "unlock again". The operation reports psPAS failures through Write-RestError.
+    # restores the previous ambient session. Windows logs in when needed and re-authenticates once after a 401 from a
+    # read-only call (lookup, listing, session check); a 401 from a call with side effects (password retrieval, add,
+    # update, remove; Write-RestError -SideEffect) only invalidates the session. Password modes report a 401 as
+    # "unlock again". The operation reports psPAS failures through Write-RestError.
     param ([string] $VaultName, [hashtable] $AdditionalParameters, [scriptblock] $Operation)
 
     # Local names are prefixed: $Operation runs in a child scope and reads the calling function's variables.
@@ -691,6 +701,7 @@ function Invoke-VaultRestOperation {
         $SmcaPrevious = Get-AmbientPASSession
         $SmcaInvalid = $false
         $script:SessionInvalidRaised = $false
+        $script:SessionInvalidSideEffect = $false
         $script:ManagedSession = $true
         try {
             Use-PASSession -Session $SmcaSession
@@ -716,6 +727,11 @@ function Invoke-VaultRestOperation {
             Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again."
             return
         }
+        if ($script:SessionInvalidSideEffect) {
+            # Retrieving a password, adding, updating or removing is never repeated automatically
+            Write-Error "CyberArk rejected the session of vault '$VaultName' (it may have expired) during an operation that is not repeated automatically. Run the command again to log in and retry."
+            return
+        }
     }
     Write-Error "CyberArk rejected the session of vault '$VaultName' again after logging in."
 }
@@ -723,9 +739,11 @@ function Invoke-VaultRestOperation {
 function Write-RestError {
     # Reports a failed psPAS call. Under a vault's own session a confirmed invalid session (HTTP 401) is raised to
     # Invoke-VaultRestOperation instead, which invalidates the session. -Sanitize reports allowlisted details only.
-    param ($ErrorRecord, [string] $Message, [switch] $Sanitize, [securestring] $Secret)
+    # -SideEffect marks a call that must not be retried after a 401.
+    param ($ErrorRecord, [string] $Message, [switch] $Sanitize, [securestring] $Secret, [switch] $SideEffect)
     if ($script:ManagedSession -and (Test-InvalidSessionError -ErrorRecord $ErrorRecord)) {
         $script:SessionInvalidRaised = $true
+        $script:SessionInvalidSideEffect = [bool]$SideEffect
         throw 'The CyberArk session is no longer valid.'
     }
     if ($Sanitize) {

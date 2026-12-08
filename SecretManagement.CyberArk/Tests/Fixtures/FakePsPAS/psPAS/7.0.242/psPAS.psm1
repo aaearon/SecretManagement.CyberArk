@@ -25,7 +25,7 @@ function Get-PASAccount {
 }
 function Get-PASAccountPassword {
     [CmdletBinding()]
-    param ([string] $AccountID)
+    param ([string] $AccountID, [string] $UserName)
     Assert-Session
     $Value = "$($script:psPASSession.User)@$($script:psPASSession.BaseURI)"
     [PSCustomObject]@{ Value = $Value } | Add-Member -MemberType ScriptMethod -Name ToSecureString -Value { ConvertTo-SecureString $this.Value -AsPlainText -Force } -PassThru

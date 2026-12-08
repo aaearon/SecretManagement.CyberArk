@@ -100,10 +100,10 @@ Describe 'REST sessions per vault' {
             }
         }
 
-        It 'passes PVWAAppName and SkipCertificateCheck when set' {
-            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters ($Pw + @{ PVWAAppName = 'PasswordVault2'; SkipCertificateCheck = 'true' })
+        It 'passes PVWAAppName when set' {
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters ($Pw + @{ PVWAAppName = 'PasswordVault2' })
             Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
-                $PVWAAppName -eq 'PasswordVault2' -and $SkipCertificateCheck -eq $true
+                $PVWAAppName -eq 'PasswordVault2'
             }
         }
 
@@ -152,11 +152,21 @@ Describe 'REST sessions per vault' {
             $global:SmcaTest.Calls | Should -Be @('Get-PASAccount:bob', 'Get-PASAccountPassword:bob')
         }
 
+        It 'invalidates the vault''s previous session when the new configuration is invalid' {
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $Pw
+            $Bad = $Pw.Clone(); $Bad.AuthType = 'RADIUS'
+            { Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $Bad } | Should -Throw -ExpectedMessage '*AuthType*'
+            Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $Pw -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
         It 'throws on invalid configuration without logging in: <Case>' -ForEach @(
             @{ Case = 'missing AuthUserName'; Params = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthType = 'LDAP' }; Message = '*AuthUserName*' }
             @{ Case = 'unknown AuthType'; Params = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthType = 'RADIUS'; AuthUserName = 'a' }; Message = '*AuthType*' }
             @{ Case = 'non-HTTPS BaseURI'; Params = @{ConnectionType = 'REST'; BaseURI = 'http://pvwa.example'; AuthUserName = 'a' }; Message = '*BaseURI*' }
             @{ Case = 'bad SkipCertificateCheck'; Params = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthUserName = 'a'; SkipCertificateCheck = 'yes' }; Message = '*SkipCertificateCheck*' }
+            @{ Case = 'SkipCertificateCheck true'; Params = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthUserName = 'a'; SkipCertificateCheck = 'true' }; Message = '*SkipCertificateCheck*not supported*' }
             @{ Case = 'no BaseURI'; Params = @{ConnectionType = 'REST' }; Message = '*BaseURI*' }
             @{ Case = 'not REST'; Params = @{ConnectionType = 'CredentialProvider'; AppID = 'x' }; Message = '*REST*' }
         ) {
@@ -195,6 +205,28 @@ Describe 'REST sessions per vault' {
             Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $Changed -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
             "$Err" | Should -BeLike '*Unlock-SecretVault*'
             Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'treats a BaseURI path that differs only in case as a different configuration' {
+            $TenantA = $Pw.Clone(); $TenantA.BaseURI = 'https://pvwa.example/TenantA'
+            $Lower = $Pw.Clone(); $Lower.BaseURI = 'https://pvwa.example/tenanta'
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $TenantA
+            Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $Lower -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'treats a different PVWAAppName case as a different configuration' {
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters ($Pw + @{ PVWAAppName = 'PasswordVault' })
+            Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters ($Pw + @{ PVWAAppName = 'passwordvault' }) -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+        }
+
+        It 'keeps the session when only the scheme or host case differs' {
+            $TenantA = $Pw.Clone(); $TenantA.BaseURI = 'https://pvwa.example/TenantA/'
+            $Upper = $Pw.Clone(); $Upper.BaseURI = 'HTTPS://PVWA.Example/TenantA'
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $TenantA
+            Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $Upper | Should -Not -BeNullOrEmpty
         }
 
         It 'does not keep psPAS response data in the cached session' {
@@ -254,6 +286,54 @@ Describe 'REST sessions per vault' {
             Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 2 -Exactly
         }
 
+        It 'passes the known account user name so psPAS makes no follow-up request after the password retrieval' {
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $Pw
+            $null = Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $Pw
+            Should -Invoke Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $UserName -eq 'acctuser' }
+        }
+
+        It 'Windows: a 401 after a successful password POST does not cause a second retrieval' {
+            # Emulates psPAS: the password POST succeeds, then without -UserName it requests the account again
+            Mock Get-PASAccountPassword -ModuleName $ExtensionModule.Name -MockWith {
+                $global:SmcaTest.Calls.Add("POST:$($global:SmcaTest.Ambient.User)")
+                if (-not $PesterBoundParameters.ContainsKey('UserName')) { throw '[401] Session expired' }
+                [PSCustomObject]@{} | Add-Member -MemberType ScriptMethod -Name ToSecureString -Value { ConvertTo-SecureString 'pw' -AsPlainText -Force } -PassThru
+            }
+            $null = Get-Secret -Name 'acct' -VaultName 'W' -AdditionalParameters $Win -ErrorAction SilentlyContinue
+            @($global:SmcaTest.Calls | Where-Object { $_ -like 'POST:*' }).Count | Should -Be 1
+        }
+
+        It 'Windows: a 401 from the password retrieval invalidates the session and is not retried' {
+            $global:SmcaTest.Fail['Get-PASAccountPassword'] = @('[401] Session expired')
+            Get-Secret -Name 'acct' -VaultName 'W' -AdditionalParameters $Win -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*again*'
+            Should -Invoke Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            # The rejected session was dropped: the next call logs in again
+            $null = Get-Secret -Name 'acct' -VaultName 'W' -AdditionalParameters $Win
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 2 -Exactly
+        }
+
+        It 'Windows: a 401 from <Command> is not retried' -ForEach @(
+            @{ Command = 'Add-PASAccount'; Op = 'Set' }
+            @{ Command = 'Remove-PASAccount'; Op = 'Remove' }
+        ) {
+            Mock Remove-PASAccount -ModuleName $ExtensionModule.Name -MockWith {
+                $global:SmcaTest.Calls.Add("Remove-PASAccount:$($global:SmcaTest.Ambient.User)")
+                Invoke-QueuedFailure 'Remove-PASAccount'
+            }
+            $global:SmcaTest.Fail[$Command] = @('[401] Session expired')
+            if ($Op -eq 'Set') {
+                Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith { $global:SmcaTest.Calls.Add("Get-PASAccount:$($global:SmcaTest.Ambient.User)") }
+                Set-Secret -Name 'n' -Secret $Password -VaultName 'W' -AdditionalParameters ($Win + @{ SafeName = 'S'; PlatformId = 'P' }) -ErrorAction SilentlyContinue -ErrorVariable Err
+            } else {
+                Remove-Secret -Name 'acct' -VaultName 'W' -AdditionalParameters $Win -ErrorAction SilentlyContinue -ErrorVariable Err
+            }
+            "$Err" | Should -BeLike '*again*'
+            Should -Invoke $Command -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
         It 'Windows: does not retry a mutation after a non-401 failure' {
             Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith { $global:SmcaTest.Calls.Add("Get-PASAccount:$($global:SmcaTest.Ambient.User)") }
             $global:SmcaTest.Fail['Add-PASAccount'] = @('The operation has timed out')
@@ -271,6 +351,26 @@ Describe 'REST sessions per vault' {
             Set-Secret -Name 'n' -Secret $Password -VaultName 'A' -AdditionalParameters ($Pw + @{ SafeName = 'S'; PlatformId = 'P' })
             $global:SmcaTest.Calls | Should -Be @('Get-PASAccount:alice', 'Get-PASAccount:alice', 'Remove-PASAccount:alice', 'Get-PASAccount:alice', 'Add-PASAccount:alice')
             $global:SmcaTest.Ambient.User | Should -Be 'ambient'
+        }
+    }
+
+    Context 'certificate validation' {
+        It 'alternating vault A (bypass requested) and vault B never logs in or runs B without validation' {
+            $SkipA = $Pw + @{ SkipCertificateCheck = $true }
+            $SkipW = $Win + @{ SkipCertificateCheck = $true }
+            for ($i = 0; $i -lt 2; $i++) {
+                { Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $SkipA } | Should -Throw -ExpectedMessage '*SkipCertificateCheck*'
+                Get-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $SkipA -ErrorAction SilentlyContinue -ErrorVariable ErrA | Should -BeNullOrEmpty
+                "$ErrA" | Should -BeLike '*SkipCertificateCheck*'
+                Get-Secret -Name 'acct' -VaultName 'W' -AdditionalParameters $SkipW -ErrorAction SilentlyContinue -ErrorVariable ErrW | Should -BeNullOrEmpty
+                "$ErrW" | Should -BeLike '*SkipCertificateCheck*'
+                @(Test-SecretVault -VaultName 'A' -AdditionalParameters $SkipA -ErrorAction SilentlyContinue) | Should -Be @($false)
+                Unlock-SecretVault -Password $Password -VaultName 'B' -AdditionalParameters $Pw2
+                Get-Secret -Name 'acct' -VaultName 'B' -AdditionalParameters $Pw2 | Should -Not -BeNullOrEmpty
+            }
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 0 -Exactly -ParameterFilter { $PesterBoundParameters.ContainsKey('SkipCertificateCheck') }
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 2 -Exactly
+            $global:SmcaTest.Calls | Should -Be @('Get-PASAccount:bob', 'Get-PASAccountPassword:bob', 'Get-PASAccount:bob', 'Get-PASAccountPassword:bob')
         }
     }
 
