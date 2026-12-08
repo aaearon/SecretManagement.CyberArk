@@ -9,29 +9,45 @@ permissions:
 
 jobs:
   pester-test:
-    name: Run Pester tests (${{ matrix.os }} / psPAS ${{ matrix.pspas }})
+    name: Run Pester tests (${{ matrix.target.os }} / ${{ matrix.target.shell }} / psPAS ${{ matrix.pspas }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        target:
+          - { os: ubuntu-latest, shell: pwsh }
+          - { os: windows-latest, shell: pwsh }
+          - { os: windows-latest, shell: powershell }
         pspas: ['7.0.242', 'latest']
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.target.shell }}
     steps:
+      - name: Show PowerShell edition
+        run: |
+          $PSVersionTable.PSEdition, $PSVersionTable.PSVersion | Out-String | Write-Host
+          $expected = if ('${{ matrix.target.shell }}' -eq 'powershell') { 'Desktop' } else { 'Core' }
+          if ($PSVersionTable.PSEdition -ne $expected) { throw "Expected PSEdition $expected but got $($PSVersionTable.PSEdition)" }
       - name: Check out repository code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Installs dependencies
-        shell: pwsh
         run: |
+          if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Install-PackageProvider NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
+          }
           Set-PSRepository PSGallery -InstallationPolicy Trusted
           Install-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99 -Force -SkipPublisherCheck
-          Install-Module CredentialRetriever, Microsoft.PowerShell.SecretManagement
           if ('${{ matrix.pspas }}' -eq 'latest') {
+            Install-Module CredentialRetriever, Microsoft.PowerShell.SecretManagement -Force
             Install-Module psPAS -Force
           } else {
+            # Baseline leg: the minimum versions the module manifest supports
+            Install-Module Microsoft.PowerShell.SecretManagement -RequiredVersion 1.1.2 -Force
+            Install-Module CredentialRetriever -RequiredVersion 4.0.0 -Force
             Install-Module psPAS -RequiredVersion ${{ matrix.pspas }} -Force
           }
       - name: Verify psPAS version
-        shell: pwsh
         run: |
           $requested = '${{ matrix.pspas }}'
           # -PassThru also returns psPAS's nested modules (e.g. subscriberClasses in 7.x)
@@ -41,7 +57,6 @@ jobs:
             throw "Requested psPAS $requested but loaded $($loaded.Version)"
           }
       - name: Executes Pester tests
-        shell: pwsh
         run: |
           Import-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99
           Import-Module Microsoft.PowerShell.SecretManagement -Force
