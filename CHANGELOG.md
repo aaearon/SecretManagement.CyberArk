@@ -26,6 +26,7 @@ All notable changes to this project are documented here. The format is based on 
 - The public-cmdlet integration test runs on Windows PowerShell 5.1 and checks that the SecretManagement registry is isolated before registering any vault.
 - Devcontainer moved from Debian 10 to `devcontainers/base:bookworm` with the PowerShell feature.
 - CI runs on pull requests, pushes to main and tags only, skips docs-only changes, and cancels superseded runs.
+- Windows PowerShell 5.1 legs download dependencies with pwsh (Save-Module) instead of the slow inbox PowerShellGet.
 
 ## [2.0.0] - 2026-10-23
 
