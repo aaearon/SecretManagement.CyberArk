@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Changed
 
-- Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved.
+- Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved. For REST, a null `isUse` is treated as not set.
 - Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
 - The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
 
