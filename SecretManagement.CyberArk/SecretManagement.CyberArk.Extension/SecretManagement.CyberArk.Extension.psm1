@@ -50,14 +50,10 @@ function Get-Secret {
                     return
                 }
             } else {
-                $GetPASAccountParameters = @{
-                    search = $Name
-                }
                 $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
-                if ($VaultSafe) { $GetPASAccountParameters.Add('safeName', $VaultSafe) }
 
                 try {
-                    $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $VaultSafe)
+                    $results = @(Find-AccountByName -Name $Name -SafeName $VaultSafe)
                 } catch {
                     Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
                     return
@@ -338,10 +334,18 @@ function Set-Secret {
 
             # Set-Secret replaces an existing secret: look the name up exactly within the target safe
             if ($Name) {
+                $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
                 try {
-                    $results = @(Get-PASAccount -search $Name -safeName $Resolved.SafeName | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $Resolved.SafeName)
+                    $results = @(Find-AccountByName -Name $Name -SafeName $Resolved.SafeName)
+                    # SecretManagement checks -NoClobber with Get-Secret (vault safe scope, no Metadata), so only update
+                    # the account Get-Secret resolves for this name; anything else would bypass that check
+                    $InScope = $results.Count -eq 1 -and $VaultSafe -and ($VaultSafe -ieq $Resolved.SafeName)
+                    if ($results.Count -eq 1 -and -not $InScope) {
+                        $VaultResults = @(Find-AccountByName -Name $Name -SafeName $VaultSafe)
+                        $InScope = $VaultResults.Count -eq 1 -and "$($VaultResults[0].id)" -eq "$($results[0].id)"
+                    }
                 } catch {
-                    Write-Error "Failed to look up account '$Name': $($_.Exception.Message)"
+                    Write-Error "Failed to look up account '$Name'$(Get-SanitizedErrorDetail -ErrorRecord $_ -Secret $SecretValue)."
                     return
                 }
                 if ($results.Count -gt 1) {
@@ -349,11 +353,15 @@ function Set-Secret {
                     return
                 }
                 if ($results.Count -eq 1) {
+                    if (-not $InScope) {
+                        Write-Error "An account named '$Name' already exists in safe '$($Resolved.SafeName)' outside this vault's lookup scope. Not adding or updating anything."
+                        return
+                    }
                     # Only the stored secret is updated (in the Vault, no CPM); other account properties are left unchanged
                     try {
                         $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
                     } catch {
-                        Write-Error "Failed to update the secret of account '$Name': $($_.Exception.Message)"
+                        Write-Error "Failed to update the secret of account '$Name'$(Get-SanitizedErrorDetail -ErrorRecord $_ -Secret $SecretValue)."
                     }
                     return
                 }
@@ -371,7 +379,7 @@ function Set-Secret {
             try {
                 $null = Add-PASAccount @AddPASAccountParameters
             } catch {
-                Write-Error "Failed to add account '$Name': $($_.Exception.Message)"
+                Write-Error "Failed to add account '$Name'$(Get-SanitizedErrorDetail -ErrorRecord $_ -Secret $SecretValue)."
                 return
             }
         }
@@ -380,6 +388,43 @@ function Set-Secret {
             return
         }
     }
+}
+
+function Find-AccountByName {
+    # Exact (case-insensitive) name lookup within an optional safe scope, as Get-Secret resolves names. Throws on lookup failure.
+    param ([string] $Name, [string] $SafeName)
+    $GetPASAccountParameters = @{ search = $Name }
+    if ($SafeName) { $GetPASAccountParameters.safeName = $SafeName }
+    Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $SafeName
+}
+
+function Get-SanitizedErrorDetail {
+    # Summarises an error record by allowlisted fields only (HTTP status, CyberArk error codes), never raw exception text.
+    # As defence in depth, the plaintext of $Secret is also redacted from the result.
+    param ($ErrorRecord, [securestring] $Secret)
+    $Parts = @()
+    $Status = $null
+    foreach ($Ex in @($ErrorRecord.Exception, $ErrorRecord.TargetObject.Exception)) {
+        $Code = $null
+        try { $Code = $Ex.Response.StatusCode.value__ } catch { $Code = $null }
+        if ($Code) { $Status = [int]$Code; break }
+    }
+    if (-not $Status -and "$($ErrorRecord.Exception.Message)" -match '^\[(\d{3})\]') { $Status = [int]$Matches[1] }
+    if ($Status) { $Parts += "HTTP $Status" }
+    # psPAS sets the id to "<CyberArk ErrorCode(s)>,<function>"; a plain throw uses its message as the id, so skip that
+    $Codes = @()
+    $Id = "$($ErrorRecord.FullyQualifiedErrorId)"
+    if ($Id -ne "$($ErrorRecord.Exception.Message)") {
+        $Codes = @($Id -split ',' | Where-Object { $_ -cmatch '^[A-Z]{2,10}\d{2,6}[A-Z]$' } | Select-Object -Unique)
+    }
+    if ($Codes) { $Parts += "ErrorCode $($Codes -join ',')" }
+    $Detail = ''
+    if ($Parts) { $Detail = " ($($Parts -join ', '))" }
+    if ($null -ne $Secret -and $Secret.Length -gt 0) {
+        $Plain = [System.Net.NetworkCredential]::new('', $Secret).Password
+        $Detail = $Detail.Replace($Plain, '[REDACTED]')
+    }
+    return $Detail
 }
 
 function Select-AccountInVaultSafe {
