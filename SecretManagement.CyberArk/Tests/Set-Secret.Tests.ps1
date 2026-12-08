@@ -4,6 +4,10 @@
 
     $ExtensionModule = Import-Module "$PSScriptRoot/../SecretManagement.CyberArk.Extension/*.psd1" -Force -PassThru
     $VaultName = 'CyberArk.Test'
+
+    # Errors Set-Secret itself writes. -ErrorVariable on a direct call also collects inner errors the function caught
+    # (PowerShell engine behaviour); SecretManagement runs the extension in a nested pipeline and forwards only these.
+    function Get-OwnError ($Records) { $Records | Where-Object { $_.FullyQualifiedErrorId -like '*WriteErrorException,Set-Secret' } }
 }
 
 AfterAll {
@@ -181,11 +185,12 @@ Describe 'Set-Secret' {
             }
         }
 
-        It 'writes an error with the exception message and no secret when Add-PASAccount throws' {
-            Mock Add-PASAccount -MockWith { throw 'safe is full' } -ModuleName $ExtensionModule.Name
-            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters @{ConnectionType = 'REST' } -Metadata $Full -ErrorAction SilentlyContinue -ErrorVariable Err
-            "$Err" | Should -BeLike '*n*safe is full*'
-            "$Err" | Should -Not -BeLike "*$Plain*"
+        It 'writes a sanitized error without raw exception text or the secret when Add-PASAccount throws' {
+            Mock Add-PASAccount -MockWith { throw "safe is full for $Plain" } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters @{ConnectionType = 'REST' } -Metadata $Full -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            "$Err" | Should -BeLike "*Failed to add account 'n'*"
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*safe is full*'
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
         }
 
         It 'works when called exactly as SecretManagement calls it' {
@@ -271,20 +276,106 @@ Describe 'Set-Secret' {
             $out | Should -BeNullOrEmpty
         }
 
-        It 'writes an error and does not add when the lookup fails' {
-            Mock Get-PASAccount -MockWith { throw 'lookup broke' } -ModuleName $ExtensionModule.Name
-            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
-            "$Err" | Should -BeLike '*lookup broke*'
+        It 'writes a sanitized error and does not add when the lookup fails' {
+            Mock Get-PASAccount -MockWith { throw "lookup broke near $Plain" } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            "$Err" | Should -BeLike "*Failed to look up account 'n'*"
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*lookup broke*'
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
             Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
             Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
         }
 
-        It 'writes an error without the secret when the update fails' {
+        It 'writes a sanitized error without raw exception text or the secret when the update fails' {
             Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
-            Mock Invoke-PASCPMOperation -MockWith { throw 'update denied' } -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith { throw "update denied: newCredentials=$Plain" } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            "$Err" | Should -BeLike "*Failed to update the secret of account 'n'*"
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*update denied*'
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
+        }
+
+        It 'reports the HTTP status and CyberArk error code of a psPAS error, but not its message' {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith {
+                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new("[403] Rejected value $Plain"), 'PASWS013E', 'NotSpecified', $null)
+            } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            "$Err" | Should -BeLike '*403*PASWS013E*'
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*Rejected*'
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
+        }
+
+        It 'redacts the secret if it appears in an extracted error code' {
+            $CodeLike = 'ABCD1234E'
+            $CodeSec = ConvertTo-SecureString $CodeLike -AsPlainText -Force
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith {
+                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('x'), 'ABCD1234E', 'NotSpecified', $null)
+            } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'n' -Secret $CodeSec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$CodeLike*"
+        }
+    }
+
+    Context 'when connection method is REST and Set-Secret must stay within the vault lookup scope' {
+        BeforeAll {
+            Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            $Sec = ConvertTo-SecureString 'Scope-7-Secret!' -AsPlainText -Force
+        }
+
+        BeforeEach {
+            Mock Add-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith {} -ModuleName $ExtensionModule.Name
+        }
+
+        It '<Case>' -ForEach @(
+            @{ Case = 'errors and does nothing when the account exists only in the Metadata safe, not the registered safe'
+                VaultSafe = 'A'; MetaSafe = 'B'; Safes = @('B'); Expect = 'error' }
+            @{ Case = 'errors and does nothing when the registered safe holds a different account with that name'
+                VaultSafe = 'A'; MetaSafe = 'B'; Safes = @('A', 'B'); Expect = 'error' }
+            @{ Case = 'updates when the Metadata safe equals the registered safe'
+                VaultSafe = 'A'; MetaSafe = 'A'; Safes = @('A'); Expect = 'update' }
+            @{ Case = 'updates when the registered safe is used without Metadata'
+                VaultSafe = 'A'; MetaSafe = $null; Safes = @('A'); Expect = 'update' }
+            @{ Case = 'updates when no safe is registered and the name is unique across safes'
+                VaultSafe = $null; MetaSafe = 'B'; Safes = @('B'); Expect = 'update' }
+            @{ Case = 'errors and does nothing when no safe is registered and the name exists in several safes'
+                VaultSafe = $null; MetaSafe = 'B'; Safes = @('B', 'C'); Expect = 'error' }
+            @{ Case = 'adds when the name exists in the registered safe but not in the Metadata safe'
+                VaultSafe = 'A'; MetaSafe = 'B'; Safes = @('A'); Expect = 'add' }
+        ) {
+            $script:ScopeSafes = $Safes
+            Mock Get-PASAccount -MockWith {
+                foreach ($S in $script:ScopeSafes) {
+                    if (-not $safeName -or $safeName -eq $S) { [PSCustomObject]@{ id = "id_$S"; name = 'n'; safeName = $S } }
+                }
+            } -ModuleName $ExtensionModule.Name
+            $Vp = @{ ConnectionType = 'REST'; PlatformId = 'P' }
+            if ($VaultSafe) { $Vp.SafeName = $VaultSafe }
+            $Meta = @{}
+            if ($MetaSafe) { $Meta.SafeName = $MetaSafe }
+
             Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
-            "$Err" | Should -BeLike '*n*update denied*'
-            "$Err" | Should -Not -BeLike "*$Plain*"
+
+            $TargetSafe = if ($MetaSafe) { $MetaSafe } else { $VaultSafe }
+            switch ($Expect) {
+                'error' {
+                    "$Err" | Should -BeLike "*'n'*$TargetSafe*"
+                    Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                    Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                }
+                'update' {
+                    $Err | Should -BeNullOrEmpty
+                    Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $AccountID -eq "id_$TargetSafe" }
+                    Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                }
+                'add' {
+                    $Err | Should -BeNullOrEmpty
+                    Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                    Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $SafeName -eq $TargetSafe }
+                }
+            }
         }
     }
 

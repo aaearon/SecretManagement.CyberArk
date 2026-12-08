@@ -16,7 +16,7 @@ All notable changes to this project are documented here. The format is based on 
 - Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved.
 - Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
 - The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
-- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. Other account properties are not changed. Several matching accounts write an error and nothing is added or updated.
+- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. Other account properties are not changed. Several matching accounts write an error and nothing is added or updated. Only the account that `Get-Secret` resolves for the same name with the vault's own parameters is updated; a match in a `-Metadata` safe outside that scope writes an error and nothing is changed, so `-NoClobber` cannot be bypassed.
 
 ### Fixed
 
@@ -27,6 +27,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Security
 
+- REST `Set-Secret` errors no longer include raw exception text, which could contain the secret; they report only the HTTP status code and CyberArk error code, with the secret value redacted.
 - A non-boolean string such as `'0'` or `'no'` for `SkipCertificateCheck` or `UseDefaultCredentials` no longer enables the switch.
 
 ### CI
