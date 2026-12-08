@@ -72,17 +72,46 @@ Register-SecretVault -Name CyberArk -ModuleName SecretManagement.CyberArk -Vault
 
 ### REST API
 
-Specify `REST` as the `ConnectionType`. REST operations require an active `PASSession` (`New-PASSession`) in the runspace the vault runs in; without one, commands write the error 'Failed to get PASSession. Run New-PASSession again.'
+Specify `REST` as the `ConnectionType` and the PVWA address as `BaseURI`. The vault logs in to CyberArk itself and keeps its own psPAS session; a `PASSession` you create with `New-PASSession` in your own session is not visible to the vault (SecretManagement runs extensions in their own runspace) and does not unlock it.
 
-> **Known limitation:** SecretManagement 1.1 runs extension vaults in a separate runspace, so a `PASSession` created with `New-PASSession` in your own session is not visible to the vault. REST operations through the public cmdlets (`Get-Secret`, `Set-Secret`, etc.) currently fail with the no-session error above.
+| Parameter | Meaning |
+|---|---|
+| `BaseURI` | PVWA address, `https://` only. |
+| `AuthType` | `CyberArk` (default), `LDAP`, or `Windows` (integrated authentication as the current Windows identity). Other values are rejected. |
+| `AuthUserName` | Login name for `CyberArk` and `LDAP`. It is separate from the `userName` account default used by `Set-Secret`. |
+| `PVWAAppName` | Optional PVWA application name, passed to `New-PASSession -PVWAAppName`. |
+| `SkipCertificateCheck` | Optional boolean; when true, `New-PASSession -SkipCertificateCheck` (lab use only, see the warning above). |
+
+Password logins (`CyberArk`, `LDAP`) are started with `Unlock-SecretVault`. The password is used once for `New-PASSession` and is not kept; only the resulting session is kept, per vault, in memory.
 
 ```powershell
-$VaultParameters = @{
+Register-SecretVault -Name CyberArk -ModuleName SecretManagement.CyberArk -VaultParameters @{
     ConnectionType = 'REST'
+    BaseURI        = 'https://pvwa.example.com'
+    AuthType       = 'LDAP'
+    AuthUserName   = 'alice'
 }
 
-Register-SecretVault -Name CyberArk -ModuleName SecretManagement.CyberArk -VaultParameters $VaultParameters
+$Password = Read-Host 'CyberArk password' -AsSecureString
+Unlock-SecretVault -Name CyberArk -Password $Password -ErrorAction Stop
+
+Get-Secret -Name localAdmin01 -Vault CyberArk
 ```
+
+The login password can come from another vault, as long as you fetch it yourself before unlocking (an extension cannot call SecretManagement from inside a vault). Its user name must match `AuthUserName`:
+
+```powershell
+$Login = Get-Secret -Name CyberArkLogin -Vault SecretStore
+Unlock-SecretVault -Name CyberArk -Password $Login.Password -ErrorAction Stop
+```
+
+- Until it is unlocked, a password-mode vault writes "Vault 'CyberArk' is locked. Run Unlock-SecretVault ..." and never uses any other session. A failed unlock throws and leaves the vault locked, also when it had a session before.
+- Sessions live only in the current PowerShell process; unlock again in every new process, and after changing the vault's authentication parameters.
+- **Expiry:** when CyberArk rejects the session (HTTP 401), the session is discarded and the command writes an error asking you to run `Unlock-SecretVault` again. Nothing is retried for password logins. 403, network and server errors are reported as they are.
+- **Windows:** no unlock is needed; the vault logs in with `New-PASSession -UseDefaultCredentials` (the identity running PowerShell) on first use. After a 401 it logs in again once and repeats the command once. `Unlock-SecretVault` also works and starts a fresh session (the password is ignored).
+- `Unregister-SecretVault` discards the vault's session.
+
+Without `BaseURI` the vault keeps its previous behaviour and uses whatever psPAS session exists in the vault's runspace; through the public cmdlets there is none, so commands write 'Failed to get PASSession. Run New-PASSession again.'
 
 Optional REST vault parameters:
 
@@ -142,7 +171,8 @@ Returns `PSCredential`-typed entries with a fixed metadata allowlist (string, in
 
 Checks the vault per `ConnectionType`, without calling the Credential Provider services:
 
-- `REST`: an active `PASSession` with a populated `BaseURI`.
+- `REST` with `BaseURI`: validates the authentication parameters, then calls `Get-PASLoggedOnUser` with the vault's session (Windows logs in first if needed). A password-mode vault that is not unlocked returns `$false` with the unlock instruction and does not prompt. This checks authentication and connectivity, not access to particular accounts.
+- `REST` without `BaseURI`: an active `PASSession` with a populated `BaseURI`.
 - `CredentialProvider`: `AppID` is set and `Get-AIMCredential` is available.
 - `CentralCredentialProvider`: `AppID` and `URL` are set and `Get-CCPCredential` is available.
 

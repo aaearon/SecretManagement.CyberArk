@@ -1,6 +1,7 @@
 # Plan: REST authentication through Unlock-SecretVault
 
-Status: planned.
+Status: implemented (see CHANGELOG [Unreleased]). The 401 classification was also checked with real psPAS 8.2.0
+against a local listener returning 401/403 on Windows PowerShell 5.1 and PowerShell 7 (401 detected, 403 not).
 
 ## Context
 

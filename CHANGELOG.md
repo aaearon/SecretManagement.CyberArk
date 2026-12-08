@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- REST authentication inside the vault: new vault parameters `BaseURI`, `AuthType` (`CyberArk` default, `LDAP`, `Windows`), `AuthUserName`, `PVWAAppName` and `SkipCertificateCheck`. Password logins use `Unlock-SecretVault -Name <vault> -Password <SecureString>`; the password is not kept, only the resulting psPAS session, per vault and in memory. `Windows` logs in with integrated authentication on first use.
+- Each vault with `BaseURI` uses only its own session (never a session created in the caller or by another vault) and restores the previous psPAS session afterwards. A rejected session (HTTP 401) is discarded: password logins ask to run `Unlock-SecretVault` again; `Windows` logs in again once and repeats the command once.
+- REST `Test-SecretVault` with `BaseURI` validates the authentication parameters and calls `Get-PASLoggedOnUser` with the vault's session; a locked password-mode vault returns `$false` with the unlock instruction.
+- `Unregister-SecretVault` discards the vault's session. Without `BaseURI`, REST vaults behave as before.
+
 ### Changed
 
 - Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved.
