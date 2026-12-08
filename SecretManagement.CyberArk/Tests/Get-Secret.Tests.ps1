@@ -227,6 +227,11 @@ Describe 'Get-Secret' {
                 Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $Value }) | Should -BeOfType System.Management.Automation.PSCredential
                 Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('isUse') }
             }
+
+            It 'treats a $null isUse as not set and does not pass isUse' {
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $null }) | Should -BeOfType System.Management.Automation.PSCredential
+                Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('isUse') }
+            }
         }
 
         It 'should have a PASAccount parameter' {
