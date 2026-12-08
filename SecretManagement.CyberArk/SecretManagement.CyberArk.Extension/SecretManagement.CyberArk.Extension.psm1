@@ -25,6 +25,16 @@ function Get-Secret {
         }
 
         'REST' {
+            $IsUse = $false
+            if ($null -ne $AdditionalParameters.isUse) {
+                try {
+                    $IsUse = ConvertTo-VaultBoolean -Name 'isUse' -Value $AdditionalParameters.isUse
+                } catch {
+                    Write-Error $_.Exception.Message
+                    return
+                }
+            }
+
             if (-not (Test-PASSession)) { return }
 
             if ($PASAccount) {
@@ -72,7 +82,7 @@ function Get-Secret {
             if ($AdditionalParameters.TicketId) { $GetPASAccountPasswordParameters.Add('TicketId', $AdditionalParameters.TicketId) }
             if ($AdditionalParameters.Version) { $GetPASAccountPasswordParameters.Add('Version', $AdditionalParameters.Version) }
             if ($AdditionalParameters.ActionType) { $GetPASAccountPasswordParameters.Add('ActionType', $AdditionalParameters.ActionType) }
-            if ($AdditionalParameters.isUse) { $GetPASAccountPasswordParameters.Add('isUse', $AdditionalParameters.isUse) }
+            if ($IsUse) { $GetPASAccountPasswordParameters.Add('isUse', $true) }
             if ($AdditionalParameters.Machine) { $GetPASAccountPasswordParameters.Add('Machine', $AdditionalParameters.Machine) }
 
             try {
@@ -357,6 +367,24 @@ function Select-AccountInVaultSafe {
     }
 }
 
+function ConvertTo-VaultBoolean {
+    # Strictly parses a vault boolean: [bool], integer 0/1, or string true/false/1/0 (trimmed, case-insensitive).
+    # Anything else throws, naming the parameter but not the value.
+    param ([string] $Name, [object] $Value)
+
+    if ($Value -is [bool]) { return $Value }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte]) {
+        if ($Value -eq 1) { return $true }
+        if ($Value -eq 0) { return $false }
+    } elseif ($Value -is [string]) {
+        switch ($Value.Trim()) {
+            { $_ -in 'true', '1' } { return $true }
+            { $_ -in 'false', '0' } { return $false }
+        }
+    }
+    throw "Vault parameter '$Name' must be a boolean: true, false, 1 or 0."
+}
+
 function Get-CaseInsensitiveValue {
     # Returns the first non-empty value whose key equals $Key ignoring case, else $null.
     param ([hashtable] $Table, [string] $Key)
@@ -433,10 +461,13 @@ function Invoke-GetCCPCredential {
             $CanonicalKey = $AllowedKeys | Where-Object { $_ -eq $Key }
             $Value = $AdditionalParameters[$Key]
             if ($CanonicalKey -in $SwitchKeys) {
-                $Parsed = $false
-                if ($Value -is [string] -and [bool]::TryParse($Value, [ref]$Parsed)) { $Value = $Parsed }
+                try {
+                    $Value = ConvertTo-VaultBoolean -Name $CanonicalKey -Value $Value
+                } catch {
+                    Write-Error $_.Exception.Message
+                    return
+                }
                 if (-not $Value) { continue }
-                $Value = $true
             }
             $GetCCPCredentialParameters[$CanonicalKey] = $Value
         } elseif ($Key -notin $SilentKeys) {
@@ -449,7 +480,7 @@ function Invoke-GetCCPCredential {
     $GetCCPCredentialParameters.Add('Object', $Name)
 
     try {
-        $Credential = Get-CCPCredential @GetCCPCredentialParameters
+        $Credential = Get-CCPCredential @GetCCPCredentialParameters -ErrorAction Stop
     } catch {
         Write-Error "Failed to retrieve '$Name' from the Central Credential Provider: $($_.Exception.Message)"
         return
@@ -464,9 +495,19 @@ function Invoke-GetAIMCredential {
         [hashtable] $AdditionalParameters
     )
 
-    try {
-        if ($AdditionalParameters.ClientPath) { Set-AIMConfiguration -ClientPath $AdditionalParameters.ClientPath }
+    if ($AdditionalParameters.ClientPath) {
+        # Set-AIMConfiguration writes module state and $HOME\AIMConfiguration.xml, so only call it when the path changes
+        try {
+            if ((Get-AIMConfiguration -ErrorAction Stop).ClientPath -ne $AdditionalParameters.ClientPath) {
+                Set-AIMConfiguration -ClientPath $AdditionalParameters.ClientPath -ErrorAction Stop
+            }
+        } catch {
+            Write-Error "Failed to configure the Credential Provider ClientPath: $($_.Exception.Message)"
+            return
+        }
+    }
 
+    try {
         $GetAIMCredentialParameters = @{
             AppID    = $AdditionalParameters.AppID
             UserName = $Name
@@ -477,7 +518,7 @@ function Invoke-GetAIMCredential {
         $RequiredProps = @($AdditionalParameters.RequiredProps) + 'UserName' | Where-Object { $_ } | Select-Object -Unique
         $GetAIMCredentialParameters.Add('RequiredProps', $RequiredProps)
 
-        $Credential = Get-AIMCredential @GetAIMCredentialParameters
+        $Credential = Get-AIMCredential @GetAIMCredentialParameters -ErrorAction Stop
     } catch {
         Write-Error "Failed to retrieve '$Name' from the Credential Provider: $($_.Exception.Message)"
         return
