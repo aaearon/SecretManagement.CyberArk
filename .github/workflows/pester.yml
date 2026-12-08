@@ -1,11 +1,24 @@
 name: Run Pester tests
+
 on:
   push:
+    branches: [main]
+    tags: ['**']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_call:
 
 permissions:
   contents: read
+
+concurrency:
+  group: pester-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
   pester-test:
@@ -28,8 +41,10 @@ jobs:
           $PSVersionTable.PSEdition, $PSVersionTable.PSVersion | Out-String | Write-Host
           $expected = if ('${{ matrix.target.shell }}' -eq 'powershell') { 'Desktop' } else { 'Core' }
           if ($PSVersionTable.PSEdition -ne $expected) { throw "Expected PSEdition $expected but got $($PSVersionTable.PSEdition)" }
+
       - name: Check out repository code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Installs dependencies
         run: |
           if ($PSVersionTable.PSEdition -eq 'Desktop') {
@@ -47,6 +62,7 @@ jobs:
             Install-Module CredentialRetriever -RequiredVersion 4.0.0 -Force
             Install-Module psPAS -RequiredVersion ${{ matrix.pspas }} -Force
           }
+
       - name: Verify psPAS version
         run: |
           $requested = '${{ matrix.pspas }}'
@@ -56,6 +72,7 @@ jobs:
           if ($requested -ne 'latest' -and $loaded.Version -ne [version]$requested) {
             throw "Requested psPAS $requested but loaded $($loaded.Version)"
           }
+
       - name: Executes Pester tests
         run: |
           Import-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99

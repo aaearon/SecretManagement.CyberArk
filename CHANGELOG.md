@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format is based on 
 - Added a Windows PowerShell 5.1 leg; every leg asserts its PowerShell edition. The baseline leg pins SecretManagement 1.1.2 and CredentialRetriever 4.0.0.
 - The public-cmdlet integration test runs on Windows PowerShell 5.1 and checks that the SecretManagement registry is isolated before registering any vault.
 - Devcontainer moved from Debian 10 to `devcontainers/base:bookworm` with the PowerShell feature.
+- CI runs on pull requests, pushes to main and tags only, skips docs-only changes, and cancels superseded runs.
 
 ## [2.0.0] - 2026-10-23
 
