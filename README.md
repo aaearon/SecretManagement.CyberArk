@@ -185,6 +185,8 @@ Returns `PSCredential`-typed entries with a fixed metadata allowlist (string, in
 | `REST` | Supported (`-like`, including `[a-z]` classes and `` `* `` escapes); a plain name matches exactly | `id`, `name`, `userName`, `address`, `safeName`, `platformId`, `secretType`, `createdTime` (UTC `DateTime`) |
 | `CredentialProvider`, `CentralCredentialProvider` | Not supported: they cannot enumerate, so a wildcard (including the default `*`) returns nothing; give the exact name (for `CredentialProvider` the account `UserName`, for `CentralCredentialProvider` the object name) | `Name`, `UserName`, `Address`, `Safe`, `Folder`, `PolicyID`, `DeviceType` (for `CredentialProvider` the entry name is the `UserName` you looked up, so it can be passed back to `Get-Secret`) |
 
+CyberArk account names are unique per safe only, but SecretManagement needs unique names per vault (and `Get-Secret` rejects a name that matches several accounts). A name that matches more than one account is therefore left out of the results, with one warning listing such names; set the `safeName` vault parameter to scope the vault to one safe.
+
 ### Test-SecretVault
 
 Checks the vault per `ConnectionType`, without calling the Credential Provider services:

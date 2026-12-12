@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Fixed
 
+- Public `Get-SecretInfo` on a REST vault without `safeName` failed with "An item with the same key has already been added" and returned nothing when an account name exists in several safes (for example system safes in Privilege Cloud). Such names are now left out with one warning listing them and suggesting the `safeName` vault parameter; all other names are returned.
 - Importing `SecretManagement.CyberArk` no longer shadows `Get-Secret`, `Set-Secret`, `Remove-Secret`, `Get-SecretInfo` and `Test-SecretVault` from `Microsoft.PowerShell.SecretManagement`.
 - Non-terminating errors from `Get-CCPCredential` and `Get-AIMCredential` (CredentialRetriever 4.x) are now reported instead of silently returning nothing.
 - REST `Set-Secret` no longer writes the `Add-PASAccount` result to the pipeline; it emits no output on success.
