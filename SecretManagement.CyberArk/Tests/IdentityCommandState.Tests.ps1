@@ -46,6 +46,27 @@ BeforeAll {
         $Found += @(& $ExtensionModule { $script:VaultSessions } | ForEach-Object { Find-Secret $_ } | ForEach-Object { "extension: $_" })
         $Found
     }
+    # Puts a credential, a token WebSession and a last command into every IdentityCommand instance's session
+    function Set-IdentityCommandSecretState {
+        $Cred = [pscredential]::new('svc@cyberark.cloud.1', $Password)
+        foreach ($Module in @(Get-Module -Name IdentityCommand -All)) {
+            & $Module {
+                param($Cred)
+                $Web = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+                $Web.Headers['Authorization'] = 'Bearer seeded-token'
+                $script:ISPSSSession.WebSession = $Web
+                $script:ISPSSSession.User = $Cred.UserName
+                $script:ISPSSSession.LastCommand = [PSCustomObject]@{ BoundParameters = @{ Credential = $Cred } }
+            } $Cred
+        }
+    }
+    function Assert-IdentityCommandStateCleared {
+        foreach ($Module in @(Get-Module -Name IdentityCommand -All)) {
+            (& $Module { $script:ISPSSSession.WebSession }) | Should -BeNullOrEmpty
+            (& $Module { $script:ISPSSSession.LastCommand }) | Should -BeNullOrEmpty
+            (& $Module { $script:ISPSSSession.User }) | Should -BeNullOrEmpty
+        }
+    }
 }
 
 AfterAll {
@@ -98,10 +119,21 @@ Describe 'IdentityCommand and psPAS state after a service user login' -Skip:$NoI
 
     It 'leaves no credential or token after Unregister-SecretVault' {
         Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+        # The login already cleared IdentityCommand; seed state so this checks Unregister's own cleanup
+        Set-IdentityCommandSecretState
+        Get-RetainedSecret | Should -Not -BeNullOrEmpty
         Unregister-SecretVault -VaultName 'S' -AdditionalParameters $Svc
         Get-RetainedSecret | Should -BeNullOrEmpty
-        foreach ($Module in @(Get-Module -Name IdentityCommand -All)) {
-            (& $Module { $script:ISPSSSession.WebSession }) | Should -BeNullOrEmpty
-        }
+        Assert-IdentityCommandStateCleared
+    }
+
+    It 'clears IdentityCommand state when a 401 discards the session' {
+        Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+        Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith { throw '[401] Session expired' }
+        Set-IdentityCommandSecretState
+        Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $Svc -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+        "$Err" | Should -BeLike '*Unlock-SecretVault*'
+        Get-RetainedSecret | Should -BeNullOrEmpty
+        Assert-IdentityCommandStateCleared
     }
 }

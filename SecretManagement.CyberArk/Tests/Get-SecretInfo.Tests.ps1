@@ -131,10 +131,28 @@ Describe 'Get-SecretInfo' {
                 } -ModuleName $ExtensionModule.Name
             }
 
-            It 'searches with the non-wildcard text and filters results with -like' {
+            It 'lists without -search and filters results with -like' {
                 $Info = @(Get-SecretInfo -Filter 'local*01' -VaultName $VaultName -AdditionalParameters $VaultParams)
                 $Info.Name | Should -Be 'localAdmin01'
-                Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $search -eq 'local' }
+                Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+                Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly -ParameterFilter { $PesterBoundParameters.ContainsKey('search') }
+            }
+
+            It 'finds every wildcard match even when CyberArk -search would return only some of them' {
+                # -search 'root' returns root1 but misses 10.150.5.230-root2; the listing has both
+                Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith {
+                    if ($PesterBoundParameters.ContainsKey('search')) { return [PSCustomObject]@{ id = '1'; name = 'root1'; safeName = 'S' } }
+                    @(
+                        [PSCustomObject]@{ id = '1'; name = 'root1'; safeName = 'S' }
+                        [PSCustomObject]@{ id = '2'; name = '10.150.5.230-root2'; safeName = 'S' }
+                        [PSCustomObject]@{ id = '3'; name = 'other'; safeName = 'S' }
+                    )
+                }
+                $Info = @(Get-SecretInfo -Filter '*root*' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ safeName = 'S' }))
+                ($Info.Name | Sort-Object) | Should -Be @('10.150.5.230-root2', 'root1')
+                Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                    $safeName -eq 'S' -and -not $PesterBoundParameters.ContainsKey('search')
+                }
             }
 
             It 'returns everything and does not search for *' {
