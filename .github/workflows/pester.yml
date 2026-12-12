@@ -41,11 +41,14 @@ jobs:
           if ('${{ matrix.pspas }}' -eq 'latest') {
             Install-Module CredentialRetriever, Microsoft.PowerShell.SecretManagement -Force
             Install-Module psPAS -Force
+            # psPAS needs IdentityCommand for Privilege Cloud logins (IdentityCommandState.Tests.ps1 uses the real module)
+            Install-Module IdentityCommand -Force
           } else {
             # Baseline leg: the minimum versions the module manifest supports
             Install-Module Microsoft.PowerShell.SecretManagement -RequiredVersion 1.1.2 -Force
             Install-Module CredentialRetriever -RequiredVersion 4.0.0 -Force
             Install-Module psPAS -RequiredVersion ${{ matrix.pspas }} -Force
+            Install-Module IdentityCommand -RequiredVersion 0.3.61 -Force
           }
       - name: Verify psPAS version
         run: |

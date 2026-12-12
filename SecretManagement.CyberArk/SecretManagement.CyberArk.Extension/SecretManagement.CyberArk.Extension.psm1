@@ -568,6 +568,7 @@ function Unregister-SecretVault {
     )
 
     $script:VaultSessions.Remove($VaultName)
+    Clear-IdentityCommandState
 }
 
 function Get-RestAuthConfig {
@@ -682,6 +683,20 @@ function Assert-NoCertificateBypass {
     }
 }
 
+function Clear-IdentityCommandState {
+    # IdentityCommand keeps its last invocation (including the login PSCredential), results, errors and the token
+    # WebSession in its module session. psPAS has already copied the WebSession it needs into its own session, so all
+    # of IdentityCommand's session fields are cleared (every loaded instance, also one imported inside psPAS).
+    foreach ($Module in @(Get-Module -Name IdentityCommand -All)) {
+        & $Module {
+            $Session = Get-Variable -Name ISPSSSession -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+            if ($Session -is [System.Collections.IDictionary]) {
+                foreach ($Key in @($Session.Keys)) { $Session[$Key] = $null }
+            }
+        }
+    }
+}
+
 function Test-IdentityCommandModule {
     # psPAS logs Privilege Cloud service users in through the IdentityCommand module (not a dependency of this module)
     [bool](Get-Module -Name IdentityCommand) -or [bool](Get-Module -ListAvailable -Name IdentityCommand)
@@ -732,6 +747,7 @@ function New-VaultRestSession {
     } finally {
         $Parameters.Clear()
         if ($null -ne $Previous) { Use-PASSession -Session $Previous }
+        if ($Config.AuthType -eq 'ServiceUser') { Clear-IdentityCommandState }
     }
     if ($null -eq $Session -or -not $Session.BaseURI) { throw 'psPAS returned no session after logging in.' }
     Remove-SessionResponseData -Session $Session
@@ -836,6 +852,7 @@ function Invoke-VaultRestOperation {
         if (-not $SmcaInvalid) { return }
 
         $script:VaultSessions.Remove($VaultName)
+        Clear-IdentityCommandState
         if ($SmcaConfig.AuthType -ne 'Windows') {
             Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again."
             return
