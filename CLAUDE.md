@@ -21,7 +21,7 @@ Import-Module ./SecretManagement.CyberArk -Force
 Register-SecretVault -Name CyberArk -ModuleName ./SecretManagement.CyberArk -VaultParameters @{ConnectionType='REST'}
 ```
 
-CI (`.github/workflows/pester.yml`) tests psPAS 7.0.242 and latest on ubuntu and windows; failures fail the build. `pwsh` is blocked inside Claude Code agent worktrees: run tests from the main checkout. `.devcontainer/` has pwsh with SecretManagement, Pester and psPAS (install CredentialRetriever manually).
+CI (`.github/workflows/pester.yml`) tests psPAS 7.0.242 and latest on ubuntu and windows; failures fail the build. `.devcontainer/` has pwsh with SecretManagement, Pester and psPAS (install CredentialRetriever manually).
 
 ## SecretManagement conventions (normative)
 
