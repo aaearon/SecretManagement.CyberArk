@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-12
+
+### Breaking changes
+
+- Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) are strict: values that were previously treated as true (for example `'yes'`) are now rejected with an error. See Changed.
+- REST `Set-Secret` updates the secret of an existing account with the same name instead of adding a duplicate account. See Changed.
+- The root module manifest no longer exports the extension functions (`Get-Secret`, `Set-Secret`, `Remove-Secret`, `Get-SecretInfo`, `Test-SecretVault`). Use the `Microsoft.PowerShell.SecretManagement` cmdlets.
+- REST error messages have a new format that includes the CyberArk error message, HTTP status and error code. Update anything that parses them.
+
 ### Added
 
 - REST authentication inside the vault: new vault parameters `BaseURI`, `AuthType` (`CyberArk` default, `LDAP`, `Windows`), `AuthUserName` and `PVWAAppName`. Password logins use `Unlock-SecretVault -Name <vault> -Password <SecureString>`; the password is not kept, only the resulting psPAS session, per vault and in memory. `Windows` logs in with integrated authentication on first use.
@@ -13,16 +22,15 @@ All notable changes to this project are documented here. The format is based on 
 - REST `Test-SecretVault` with `BaseURI` validates the authentication parameters and calls `Get-PASLoggedOnUser` with the vault's session; a locked password-mode vault returns `$false` with the unlock instruction.
 - `Unregister-SecretVault` discards the vault's session. Without `BaseURI`, REST vaults behave as before.
 - REST Privilege Cloud (Shared Services) login with an Identity service user: `AuthType = 'ServiceUser'` with `AuthUserName` and either `TenantSubdomain` or both `IdentityTenantURL` and `PrivilegeCloudURL` (`https://`), unlocked with `Unlock-SecretVault -Password` like `CyberArk`/`LDAP` (`New-PASSession -ServiceUser`). The tenant settings are part of the session configuration; `BaseURI`, both tenant forms together, or tenant settings with another `AuthType` are rejected. Needs the IdentityCommand module (not a required module; a missing module is reported at unlock). `Test-SecretVault` on such a vault needs psPAS 8.0.0 or later (older `Get-PASLoggedOnUser` is self-hosted only) and otherwise returns `$false` naming that version.
-
 - REST `Set-Secret` sets platform account properties (CyberArk `platformAccountProperties`, for example a `URL` the platform makes mandatory): pass them as a nested hashtable in `-Metadata @{ ...; platformAccountProperties = @{ URL = '...' } }` (string, int or bool values; anything else writes an error and nothing is sent). A new account gets them through `Add-PASAccount -platformAccountProperties`; an existing account is first updated with `Set-PASAccount` JSON-patch operations (`replace` for properties it has, `add` for new ones), then its secret. Previously such platforms failed with `PASWS017E Missing Mandatory parameter`.
 
 ### Changed
 
-- REST errors include the CyberArk error message next to the HTTP status and error code, for example `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. `Set-Secret` errors previously showed only the status and code; the CyberArk message is now shown as is (CyberArk does not echo secret values; the module never puts the secret into its own messages).
+- REST errors include the CyberArk error message next to the HTTP status and error code, for example `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. The CyberArk message is shown as is (CyberArk does not echo secret values; the module never puts the secret into its own messages).
 - Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved. For REST, a null `isUse` is treated as not set.
 - Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
 - The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
-- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. Other account properties are not changed. Several matching accounts write an error and nothing is added or updated. Only the account that `Get-Secret` resolves for the same name with the vault's own parameters is updated; a match in a `-Metadata` safe outside that scope writes an error and nothing is changed, so `-NoClobber` cannot be bypassed.
+- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. `PlatformId`, `address` and `userName` are not changed; supplied `platformAccountProperties` are updated before the secret. Several matching accounts write an error and nothing is added or updated. Only the account that `Get-Secret` resolves for the same name with the vault's own parameters is updated; a match in a `-Metadata` safe outside that scope writes an error and nothing is changed, so `-NoClobber` cannot be bypassed.
 
 ### Fixed
 
@@ -36,7 +44,6 @@ All notable changes to this project are documented here. The format is based on 
 ### Security
 
 - `AuthType = 'ServiceUser'`: IdentityCommand (which psPAS uses for the login) keeps its last invocation, including the login `PSCredential`, plus results, errors and the token in its module session. The vault clears that state after every service user login (successful or not), on `Unregister-SecretVault` and when a session is rejected, so the password is not recoverable from the extension runspace. psPAS's own session is restored to the pre-login state and the cached copy keeps no `LastCommand`/`LastCommandResults`/`LastError`.
-- REST `Set-Secret` errors no longer include raw exception text, which could contain the secret; they report only the HTTP status code and CyberArk error code, with the secret value redacted.
 - A non-boolean string such as `'0'` or `'no'` for `SkipCertificateCheck` or `UseDefaultCredentials` no longer enables the switch.
 
 ### CI
