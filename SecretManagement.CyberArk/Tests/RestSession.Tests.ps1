@@ -31,6 +31,9 @@ BeforeAll {
     $Pw = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthType = 'CyberArk'; AuthUserName = 'alice' }
     $Pw2 = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa2.example'; AuthType = 'LDAP'; AuthUserName = 'bob' }
     $Win = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthType = 'Windows' }
+    $Svc = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; TenantSubdomain = 'tenant1'; AuthUserName = 'svc@cyberark.cloud.1' }
+    $SvcUrl = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; IdentityTenantURL = 'https://abc1234.id.cyberark.cloud/'
+        PrivilegeCloudURL = 'https://tenant1.privilegecloud.cyberark.cloud/'; AuthUserName = 'svc@cyberark.cloud.1' }
     $Password = ConvertTo-SecureString 'Unique-Login-Pw-42' -AsPlainText -Force
 }
 
@@ -42,7 +45,7 @@ AfterAll {
 Describe 'REST sessions per vault' {
     BeforeEach {
         Reset-PASState
-        foreach ($V in 'A', 'B', 'W') { Unregister-SecretVault -VaultName $V -AdditionalParameters @{} }
+        foreach ($V in 'A', 'B', 'W', 'S') { Unregister-SecretVault -VaultName $V -AdditionalParameters @{} }
 
         Mock Get-PASSession -ModuleName $ExtensionModule.Name -MockWith {
             if ($null -ne $global:SmcaTest.Ambient) { $global:SmcaTest.Ambient.PSObject.Copy() }
@@ -54,8 +57,13 @@ Describe 'REST sessions per vault' {
         Mock New-PASSession -ModuleName $ExtensionModule.Name -MockWith {
             Invoke-QueuedFailure 'New-PASSession'
             $User = if ($Credential) { $Credential.UserName } else { 'WINUSER' }
-            $global:SmcaTest.Ambient = New-TestSession -User $User -BaseURI $BaseURI
+            # psPAS sets BaseURI to <Privilege Cloud URL>/PasswordVault for Privilege Cloud logins
+            $Uri = if ($TenantSubdomain) { "https://$TenantSubdomain.privilegecloud.cyberark.cloud/PasswordVault" }
+            elseif ($PrivilegeCloudURL) { "$PrivilegeCloudURL/PasswordVault" } else { $BaseURI }
+            $global:SmcaTest.Ambient = New-TestSession -User $User -BaseURI $Uri
         }
+        Mock Test-IdentityCommandModule -ModuleName $ExtensionModule.Name -MockWith { $true }
+        Mock Test-PASLoggedOnUserCloudSupport -ModuleName $ExtensionModule.Name -MockWith { $true }
         Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith {
             $global:SmcaTest.Calls.Add("Get-PASAccount:$($global:SmcaTest.Ambient.User)")
             Invoke-QueuedFailure 'Get-PASAccount'
@@ -422,6 +430,151 @@ Describe 'REST sessions per vault' {
             $Out.Count | Should -Be 1
             $Out[0] | Should -BeFalse
             "$Err" | Should -BeLike '*AuthType*'
+        }
+    }
+
+    Context 'Privilege Cloud service user (AuthType ServiceUser)' {
+        It 'logs in with TenantSubdomain and the ServiceUser parameter set and writes no output' {
+            @(Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc).Count | Should -Be 0
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $TenantSubdomain -eq 'tenant1' -and $ServiceUser -eq $true -and $Credential.UserName -eq 'svc@cyberark.cloud.1' -and
+                $Credential.GetNetworkCredential().Password -eq 'Unique-Login-Pw-42' -and
+                @($PesterBoundParameters.Keys | Sort-Object) -join ',' -eq 'Credential,ErrorAction,ServiceUser,TenantSubdomain'
+            }
+            $global:SmcaTest.Ambient.User | Should -Be 'ambient'
+        }
+
+        It 'logs in with IdentityTenantURL and PrivilegeCloudURL (trailing slash removed)' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $SvcUrl
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $IdentityTenantURL -eq 'https://abc1234.id.cyberark.cloud' -and $PrivilegeCloudURL -eq 'https://tenant1.privilegecloud.cyberark.cloud' -and
+                $ServiceUser -eq $true -and $Credential.UserName -eq 'svc@cyberark.cloud.1' -and
+                @($PesterBoundParameters.Keys | Sort-Object) -join ',' -eq 'Credential,ErrorAction,IdentityTenantURL,PrivilegeCloudURL,ServiceUser'
+            }
+        }
+
+        It 'accepts AuthType case-insensitively and passes PVWAAppName' {
+            $P = $Svc.Clone(); $P.AuthType = 'serviceuser'; $P.PVWAAppName = 'PasswordVault'
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $P
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $TenantSubdomain -eq 'tenant1' -and $ServiceUser -eq $true -and $PVWAAppName -eq 'PasswordVault'
+            }
+        }
+
+        It 'throws on invalid configuration without logging in: <Case>' -ForEach @(
+            @{ Case = 'missing AuthUserName'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; TenantSubdomain = 't' }; Message = '*AuthUserName*' }
+            @{ Case = 'no tenant settings'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a' }; Message = '*TenantSubdomain*IdentityTenantURL*PrivilegeCloudURL*' }
+            @{ Case = 'both forms'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; TenantSubdomain = 't'; IdentityTenantURL = 'https://i.example'; PrivilegeCloudURL = 'https://p.example' }; Message = '*either*TenantSubdomain*' }
+            @{ Case = 'TenantSubdomain and one URL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; TenantSubdomain = 't'; PrivilegeCloudURL = 'https://p.example' }; Message = '*either*TenantSubdomain*' }
+            @{ Case = 'only IdentityTenantURL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; IdentityTenantURL = 'https://i.example' }; Message = '*PrivilegeCloudURL*' }
+            @{ Case = 'only PrivilegeCloudURL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; PrivilegeCloudURL = 'https://p.example' }; Message = '*IdentityTenantURL*' }
+            @{ Case = 'non-HTTPS IdentityTenantURL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; IdentityTenantURL = 'http://i.example'; PrivilegeCloudURL = 'https://p.example' }; Message = "*'IdentityTenantURL' must be an absolute https*" }
+            @{ Case = 'non-HTTPS PrivilegeCloudURL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; IdentityTenantURL = 'https://i.example'; PrivilegeCloudURL = 'http://p.example' }; Message = "*'PrivilegeCloudURL' must be an absolute https*" }
+            @{ Case = 'relative PrivilegeCloudURL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; IdentityTenantURL = 'https://i.example'; PrivilegeCloudURL = 'p.example' }; Message = "*'PrivilegeCloudURL' must be an absolute https*" }
+            @{ Case = 'TenantSubdomain given as a URL'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; TenantSubdomain = 'https://t.cyberark.cloud' }; Message = "*'TenantSubdomain'*" }
+            @{ Case = 'BaseURI with ServiceUser'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; TenantSubdomain = 't'; BaseURI = 'https://pvwa.example' }; Message = "*'BaseURI' is not used with AuthType ServiceUser*" }
+            @{ Case = 'tenant setting without ServiceUser'; Params = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthUserName = 'a'; TenantSubdomain = 't' }; Message = '*only used with AuthType ServiceUser*' }
+            @{ Case = 'tenant setting without BaseURI or AuthType'; Params = @{ConnectionType = 'REST'; PrivilegeCloudURL = 'https://p.example' }; Message = '*only used with AuthType ServiceUser*' }
+            @{ Case = 'SkipCertificateCheck true'; Params = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; AuthUserName = 'a'; TenantSubdomain = 't'; SkipCertificateCheck = $true }; Message = '*SkipCertificateCheck*not supported*' }
+        ) {
+            { Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Params } | Should -Throw -ExpectedMessage $Message
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'throws a clear error naming IdentityCommand when that module is not installed' {
+            Mock Test-IdentityCommandModule -ModuleName $ExtensionModule.Name -MockWith { $false }
+            { Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc } | Should -Throw -ExpectedMessage '*IdentityCommand*Install-Module IdentityCommand*'
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'does not check for IdentityCommand for self-hosted logins' {
+            Mock Test-IdentityCommandModule -ModuleName $ExtensionModule.Name -MockWith { $false }
+            Unlock-SecretVault -Password $Password -VaultName 'A' -AdditionalParameters $Pw
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
+        It 'never puts the password in errors or verbose output' {
+            $global:SmcaTest.Fail['New-PASSession'] = @('Authentication failure')
+            $Out = & { try { Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc -Verbose } catch { "$_" } } 4>&1 2>&1 | Out-String
+            $Out | Should -BeLike '*Authentication failure*'
+            try { Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters ($Svc + @{ IdentityTenantURL = 'x' }) } catch { $Out += "$_" }
+            $Out | Should -Not -BeLike '*Unique-Login-Pw-42*'
+        }
+
+        It 'Get-Secret runs under the service user''s session and restores the ambient session' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            (Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $Svc).UserName | Should -Be 'acctuser'
+            $global:SmcaTest.Calls | Should -Be @('Get-PASAccount:svc@cyberark.cloud.1', 'Get-PASAccountPassword:svc@cyberark.cloud.1')
+            $global:SmcaTest.Ambient.User | Should -Be 'ambient'
+        }
+
+        It 'treats a changed tenant as a different configuration: <Case>' -ForEach @(
+            @{ Case = 'other TenantSubdomain'; From = 'Svc'; Change = @{ TenantSubdomain = 'tenant2' } }
+            @{ Case = 'other PrivilegeCloudURL'; From = 'SvcUrl'; Change = @{ PrivilegeCloudURL = 'https://tenant2.privilegecloud.cyberark.cloud' } }
+            @{ Case = 'other IdentityTenantURL'; From = 'SvcUrl'; Change = @{ IdentityTenantURL = 'https://xyz9999.id.cyberark.cloud' } }
+            @{ Case = 'other AuthUserName'; From = 'Svc'; Change = @{ AuthUserName = 'svc2@cyberark.cloud.1' } }
+        ) {
+            $Base = (Get-Variable -Name $From).Value
+            $Changed = $Base.Clone(); foreach ($K in $Change.Keys) { $Changed[$K] = $Change[$K] }
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Base
+            Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $Changed -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'treats switching between TenantSubdomain and URLs as a different configuration' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $SvcUrl -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+        }
+
+        It 'keeps the session when only the TenantSubdomain case differs' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            $Upper = $Svc.Clone(); $Upper.TenantSubdomain = 'TENANT1'
+            Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $Upper | Should -Not -BeNullOrEmpty
+        }
+
+        It 'a 401 invalidates the session and asks for Unlock-SecretVault, without logging in again or retrying' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            $global:SmcaTest.Fail['Get-PASAccount'] = @('[401] The session token is missing or invalid')
+            Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $Svc -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Get-Secret -Name 'acct' -VaultName 'S' -AdditionalParameters $Svc -ErrorAction SilentlyContinue -ErrorVariable Err2 | Should -BeNullOrEmpty
+            "$Err2" | Should -BeLike '*locked*Unlock-SecretVault*'
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
+        It 'a 401 from Add-PASAccount is not retried' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith { $global:SmcaTest.Calls.Add("Get-PASAccount:$($global:SmcaTest.Ambient.User)") }
+            $global:SmcaTest.Fail['Add-PASAccount'] = @('[401] Session expired')
+            Set-Secret -Name 'n' -Secret $Password -VaultName 'S' -AdditionalParameters ($Svc + @{ SafeName = 'S'; PlatformId = 'P' }) -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+            "$Err" | Should -Not -BeLike '*Unique-Login-Pw-42*'
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
+        It 'Test-SecretVault returns one $true under the service user''s session' {
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            @(Test-SecretVault -VaultName 'S' -AdditionalParameters $Svc) | Should -Be @($true)
+            $global:SmcaTest.Calls | Should -Be @('Get-PASLoggedOnUser:svc@cyberark.cloud.1')
+        }
+
+        It 'Test-SecretVault returns one $false naming psPAS 8.0.0 when Get-PASLoggedOnUser is self-hosted only' {
+            Mock Test-PASLoggedOnUserCloudSupport -ModuleName $ExtensionModule.Name -MockWith { $false }
+            Unlock-SecretVault -Password $Password -VaultName 'S' -AdditionalParameters $Svc
+            @(Test-SecretVault -VaultName 'S' -AdditionalParameters $Svc -ErrorAction SilentlyContinue -ErrorVariable Err) | Should -Be @($false)
+            "$Err" | Should -BeLike '*psPAS 8.0.0*'
+            Should -Invoke Get-PASLoggedOnUser -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'Test-SecretVault without a session returns one $false with the unlock instruction' {
+            @(Test-SecretVault -VaultName 'S' -AdditionalParameters $Svc -ErrorAction SilentlyContinue -ErrorVariable Err) | Should -Be @($false)
+            "$Err" | Should -BeLike '*Unlock-SecretVault*'
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 0 -Exactly
         }
     }
 

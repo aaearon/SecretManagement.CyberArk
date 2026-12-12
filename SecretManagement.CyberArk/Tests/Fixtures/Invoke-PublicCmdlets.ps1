@@ -70,6 +70,18 @@ try {
 $null = & "$SM\Get-Secret" -Vault 'CyberArk.UnlockTest' -Name acct -ErrorAction SilentlyContinue -ErrorVariable E5
 $Out.GetAfterFailedUnlock = "$E5"
 
+# Privilege Cloud service user login through public Unlock-SecretVault (the stand-in psPAS mimics 7.0.242, whose
+# Get-PASLoggedOnUser is self-hosted only)
+$Cloud = @{ConnectionType = 'REST'; AuthType = 'ServiceUser'; TenantSubdomain = 'tenant1'; AuthUserName = 'svc@cyberark.cloud.1'; SafeName = 'S'}
+Register-SecretVault -Name 'CyberArk.CloudTest' -ModuleName "$TestsRoot/../../SecretManagement.CyberArk" -VaultParameters $Cloud
+$Out.CloudUnlockOutput = @(& "$SM\Unlock-SecretVault" -Name 'CyberArk.CloudTest' -Password (ConvertTo-SecureString 'good' -AsPlainText -Force)).Count
+$Cred = & "$SM\Get-Secret" -Vault 'CyberArk.CloudTest' -Name acct -ErrorAction SilentlyContinue -ErrorVariable E6
+$Out.CloudGetAfterUnlock = if ($Cred) { $Cred.GetNetworkCredential().Password }
+$Out.CloudGetAfterUnlockError = "$E6"
+$Out.CloudTest = & "$SM\Test-SecretVault" -Name 'CyberArk.CloudTest' -ErrorAction SilentlyContinue -ErrorVariable E7
+$Out.CloudTestError = "$E7"
+
+Unregister-SecretVault -Name 'CyberArk.CloudTest'
 Unregister-SecretVault -Name 'CyberArk.UnlockTest'
 Unregister-SecretVault -Name 'CyberArk.PublicTest'
 Unregister-SecretVault -Name 'Echo.PublicTest'

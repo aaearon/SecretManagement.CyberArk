@@ -102,6 +102,19 @@ Describe 'Public Unlock-SecretVault (REST, stand-in psPAS)' {
         $Result.FailedUnlock | Should -BeLike '*Authentication failure*'
         $Result.GetAfterFailedUnlock | Should -BeLike '*Unlock-SecretVault*'
     }
+
+    It 'logs in a Privilege Cloud service user and keeps the session for a following public Get-Secret' {
+        Assert-Isolated
+        $Result.CloudUnlockOutput | Should -Be 0 -Because $Stderr
+        $Result.CloudGetAfterUnlockError | Should -BeNullOrEmpty
+        $Result.CloudGetAfterUnlock | Should -Be 'svc@cyberark.cloud.1@https://tenant1.privilegecloud.cyberark.cloud/PasswordVault'
+    }
+
+    It 'Test-SecretVault on a service user vault names the psPAS version it needs when psPAS is older than 8.0.0' {
+        Assert-Isolated
+        $Result.CloudTest | Should -BeFalse
+        $Result.CloudTestError | Should -BeLike '*psPAS 8.0.0*'
+    }
 }
 
 Describe 'Public cmdlets fixture isolation check' {

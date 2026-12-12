@@ -8,9 +8,15 @@ $script:psPASSession = New-Session -BaseURI $null -User $null
 
 function New-PASSession {
     [CmdletBinding()]
-    param ([pscredential] $Credential, [string] $BaseURI, [string] $type, [switch] $UseDefaultCredentials, [string] $PVWAAppName, [switch] $SkipCertificateCheck)
+    param ([pscredential] $Credential, [string] $BaseURI, [string] $type, [switch] $UseDefaultCredentials, [string] $PVWAAppName, [switch] $SkipCertificateCheck,
+        [string] $TenantSubdomain, [string] $IdentityTenantURL, [string] $PrivilegeCloudURL, [switch] $ServiceUser)
     if ($Credential -and $Credential.GetNetworkCredential().Password -eq 'bad') { throw '[401] Authentication failure for User' }
     $User = if ($Credential) { $Credential.UserName } else { 'WINUSER' }
+    # Like psPAS, a Privilege Cloud login (it needs IdentityCommand) sets BaseURI to <Privilege Cloud URL>/PasswordVault
+    if ($ServiceUser) {
+        Import-Module IdentityCommand -ErrorAction Stop
+        $BaseURI = if ($TenantSubdomain) { "https://$TenantSubdomain.privilegecloud.cyberark.cloud/PasswordVault" } else { "$PrivilegeCloudURL/PasswordVault" }
+    }
     $script:psPASSession = New-Session -BaseURI $BaseURI -User $User
 }
 function Get-PASSession { [CmdletBinding()] param () $script:psPASSession.PSObject.Copy() }
