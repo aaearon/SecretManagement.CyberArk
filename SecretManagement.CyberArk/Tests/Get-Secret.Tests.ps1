@@ -227,6 +227,11 @@ Describe 'Get-Secret' {
                 Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $Value }) | Should -BeOfType System.Management.Automation.PSCredential
                 Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('isUse') }
             }
+
+            It 'treats a $null isUse as not set and does not pass isUse' {
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $null }) | Should -BeOfType System.Management.Automation.PSCredential
+                Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('isUse') }
+            }
         }
 
         It 'should have a PASAccount parameter' {
@@ -485,6 +490,15 @@ Describe 'Get-Secret' {
                 $global:AIMClientPath = $Current
                 $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ ClientPath = $ClientPathFile })
                 Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $ClientPath -eq $ClientPathFile }
+            }
+
+            It 'calls Set-AIMConfiguration <Times> time(s) for a case-only ClientPath difference when Windows is <OnWindows>' -TestCases @(
+                @{ OnWindows = $false; Times = 1 }, @{ OnWindows = $true; Times = 0 }
+            ) {
+                Mock Test-IsWindowsPlatform -MockWith { $OnWindows } -ModuleName $ExtensionModule.Name
+                $global:AIMClientPath = $ClientPathFile.ToUpperInvariant()
+                $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ ClientPath = $ClientPathFile })
+                Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times $Times -Exactly
             }
 
             It 'configures the ClientPath only on the first of repeated reads' {

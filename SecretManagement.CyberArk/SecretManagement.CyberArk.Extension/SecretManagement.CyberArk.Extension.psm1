@@ -1031,6 +1031,11 @@ function Invoke-GetCCPCredential {
     return $Credential
 }
 
+function Test-IsWindowsPlatform {
+    # Windows PowerShell 5.1 (Desktop) has no $IsWindows and only runs on Windows
+    return ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)
+}
+
 function Invoke-GetAIMCredential {
     [CmdletBinding()]
     param (
@@ -1041,7 +1046,9 @@ function Invoke-GetAIMCredential {
     if ($AdditionalParameters.ClientPath) {
         # Set-AIMConfiguration writes module state and $HOME\AIMConfiguration.xml, so only call it when the path changes
         try {
-            if ((Get-AIMConfiguration -ErrorAction Stop).ClientPath -ne $AdditionalParameters.ClientPath) {
+            # Paths are case-sensitive outside Windows, so compare ordinally there
+            $Comparison = if (Test-IsWindowsPlatform) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+            if (-not [string]::Equals([string](Get-AIMConfiguration -ErrorAction Stop).ClientPath, [string]$AdditionalParameters.ClientPath, $Comparison)) {
                 Set-AIMConfiguration -ClientPath $AdditionalParameters.ClientPath -ErrorAction Stop
             }
         } catch {

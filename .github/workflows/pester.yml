@@ -1,11 +1,24 @@
 name: Run Pester tests
+
 on:
   push:
+    branches: [main]
+    tags: ['**']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_call:
 
 permissions:
   contents: read
+
+concurrency:
+  group: pester-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
   pester-test:
@@ -28,14 +41,37 @@ jobs:
           $PSVersionTable.PSEdition, $PSVersionTable.PSVersion | Out-String | Write-Host
           $expected = if ('${{ matrix.target.shell }}' -eq 'powershell') { 'Desktop' } else { 'Core' }
           if ($PSVersionTable.PSEdition -ne $expected) { throw "Expected PSEdition $expected but got $($PSVersionTable.PSEdition)" }
+
       - name: Check out repository code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Installs dependencies
+
+      - name: Saves dependencies for Windows PowerShell
+        if: matrix.target.shell == 'powershell'
+        shell: pwsh
         run: |
-          if ($PSVersionTable.PSEdition -eq 'Desktop') {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            Install-PackageProvider NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
+          # Download with pwsh; subsequent steps load these modules in Windows PowerShell 5.1.
+          $modulePath = Join-Path $HOME 'Documents\WindowsPowerShell\Modules'
+          New-Item -ItemType Directory -Path $modulePath -Force | Out-Null
+          $save = @{
+            Path = $modulePath
+            Repository = 'PSGallery'
+            Force = $true
+            ErrorAction = 'Stop'
           }
+          Save-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99 @save
+          if ('${{ matrix.pspas }}' -eq 'latest') {
+            Save-Module CredentialRetriever, Microsoft.PowerShell.SecretManagement @save
+            Save-Module psPAS @save
+          } else {
+            # Baseline leg: the minimum versions the module manifest supports
+            Save-Module Microsoft.PowerShell.SecretManagement -RequiredVersion 1.1.2 @save
+            Save-Module CredentialRetriever -RequiredVersion 4.0.0 @save
+            Save-Module psPAS -RequiredVersion ${{ matrix.pspas }} @save
+          }
+
+      - name: Installs dependencies
+        if: matrix.target.shell == 'pwsh'
+        run: |
           Set-PSRepository PSGallery -InstallationPolicy Trusted
           Install-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99 -Force -SkipPublisherCheck
           if ('${{ matrix.pspas }}' -eq 'latest') {
@@ -50,6 +86,7 @@ jobs:
             Install-Module psPAS -RequiredVersion ${{ matrix.pspas }} -Force
             Install-Module IdentityCommand -RequiredVersion 0.3.61 -Force
           }
+
       - name: Verify psPAS version
         run: |
           $requested = '${{ matrix.pspas }}'
@@ -59,6 +96,7 @@ jobs:
           if ($requested -ne 'latest' -and $loaded.Version -ne [version]$requested) {
             throw "Requested psPAS $requested but loaded $($loaded.Version)"
           }
+
       - name: Executes Pester tests
         run: |
           Import-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99
