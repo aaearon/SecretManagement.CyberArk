@@ -237,6 +237,16 @@ Describe 'Get-SecretInfo' {
             $Info.Name | Should -Be 'myobject'
         }
 
+        It 'still passes AppID and URL for an exact name when the vault has a Keys parameter' {
+            Mock Get-CCPCredential -MockWith { [PSCustomObject]@{ Content = 'sekrit'; UserName = 'svc' } } -ModuleName $ExtensionModule.Name
+            $Info = Get-SecretInfo -Filter 'myobject' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ Keys = 'ignored' }) -WarningAction SilentlyContinue
+            $Info.Name | Should -Be 'myobject'
+            Should -Invoke -CommandName Get-CCPCredential -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $PesterBoundParameters['AppID'] -eq 'banana' -and $PesterBoundParameters['URL'] -eq 'https://banana.com' -and
+                $PesterBoundParameters['Object'] -eq 'myobject'
+            }
+        }
+
     }
 
     Context 'when connection type is Credential Provder' {

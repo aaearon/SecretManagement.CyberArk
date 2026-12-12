@@ -48,7 +48,7 @@ CI (`.github/workflows/pester.yml`) tests psPAS 7.0.242 and latest on ubuntu and
 
 ## Release
 
-Bump `ModuleVersion` in both `.psd1` files and add a `CHANGELOG.md` entry. `publish.yml` (on release published or manual dispatch) first runs `pester.yml` via `workflow_call`, then publishes only from tags with `Publish-Module` (`PS_GALLERY_KEY` secret; no third-party action). Actions are pinned by commit SHA.
+Bump `ModuleVersion` in both `.psd1` files and add a `CHANGELOG.md` entry. `publish.yml` (on release published or manual dispatch) first runs `pester.yml` via `workflow_call`, then publishes only from tags with `Publish-Module` from a staging folder holding only the production files (`.github/scripts/New-ModuleStage.ps1`: root `.psd1` and the Extension folder; fails on any `Tests` folder or `*.Tests.ps1`; runs `Test-ModuleManifest`; `pester.yml` runs the same check on every leg) (`PS_GALLERY_KEY` secret; no third-party action). Actions are pinned by commit SHA.
 
 ## README
 
