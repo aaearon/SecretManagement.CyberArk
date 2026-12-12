@@ -54,10 +54,11 @@ both modules' state and the cache for a `PSCredential` or the password after unl
 
 ## Name lookups (live finding)
 
-CyberArk `-search` is word based and missed exact names such as `10.150.5.230-root2`. `Find-AccountByName` searches
-first and, without an exact (or, for `Get-SecretInfo`, `-like`) match, lists `Get-PASAccount -safeName <safe>` (Gen2Query
-set, available in psPAS 7.0.242 and 8.2.0) or all accounts, then filters client-side. Wildcard filters that the search
-matches only partially can still miss names; set `safeName` on large tenants.
+CyberArk `-search` is word based and missed exact names such as `10.150.5.230-root2`. For a plain name
+`Find-AccountByName` searches first and, without an exact match, lists `Get-PASAccount -safeName <safe>` (Gen2Query set,
+available in psPAS 7.0.242 and 8.2.0) or all accounts, then filters client-side. A `Get-SecretInfo` pattern with
+wildcards or escapes skips the search (a fragment search can return only some matches, e.g. `root1` but not
+`10.150.5.230-root2`) and always filters the listing with `-like`. Set `safeName` on large tenants.
 
 ## Tests
 

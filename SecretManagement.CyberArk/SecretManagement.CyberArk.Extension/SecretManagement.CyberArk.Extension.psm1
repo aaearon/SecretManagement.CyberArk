@@ -393,23 +393,18 @@ function Set-Secret {
 
 function Find-AccountByName {
     # Name lookup within an optional safe scope, used by every REST name lookup. Exact (case-insensitive -eq) by default,
-    # -Wildcard matches with -like. Throws on lookup failure.
+    # -Wildcard matches with -like (a plain name is still matched exactly). Throws on lookup failure.
     # CyberArk -search is word/field based and can miss an exact name (e.g. '10.150.5.230-root2'), so when the search
     # yields no match the safe (or, without a safe, every account) is listed and matched client-side.
     param ([string] $Name, [string] $SafeName, [switch] $Wildcard)
+    # A pattern with wildcard characters or escapes is always matched against the listing: a search for one of its
+    # fragments can return only some of the matching accounts. A plain name is searched first.
+    $Wildcard = $Wildcard -and $Name -match '[*?\[\]`]'
     $Match = if ($Wildcard) { { $_.name -like $Name } } else { { $_.name -eq $Name } }
-    $Search = $Name
-    if ($Wildcard) {
-        # Search with the longest literal fragment; character classes and backtick escapes make fragments unreliable
-        $Search = $null
-        if ($Name -notmatch '[\[`]') {
-            $Search = [regex]::Split($Name, '[*?\[\]]') | Sort-Object -Property Length -Descending | Select-Object -First 1
-        }
-    }
     $ListParameters = @{}
     if ($SafeName) { $ListParameters.safeName = $SafeName }
-    if ($Search) {
-        $Found = @(Get-PASAccount @ListParameters -search $Search | Where-Object $Match | Select-AccountInVaultSafe -SafeName $SafeName)
+    if (-not $Wildcard) {
+        $Found = @(Get-PASAccount @ListParameters -search $Name | Where-Object $Match | Select-AccountInVaultSafe -SafeName $SafeName)
         if ($Found.Count -gt 0) { return $Found }
     }
     Get-PASAccount @ListParameters | Where-Object $Match | Select-AccountInVaultSafe -SafeName $SafeName
