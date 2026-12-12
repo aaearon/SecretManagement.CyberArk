@@ -26,11 +26,11 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Changed
 
-- REST errors include the CyberArk error message next to the HTTP status and error code, for example `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. `Set-Secret` errors previously showed only the status and code; the CyberArk message is now shown as is (CyberArk does not echo secret values; the module never puts the secret into its own messages).
+- REST errors include the CyberArk error message next to the HTTP status and error code, for example `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. The CyberArk message is shown as is (CyberArk does not echo secret values; the module never puts the secret into its own messages).
 - Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved. For REST, a null `isUse` is treated as not set.
 - Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
 - The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
-- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. Other account properties are not changed. Several matching accounts write an error and nothing is added or updated. Only the account that `Get-Secret` resolves for the same name with the vault's own parameters is updated; a match in a `-Metadata` safe outside that scope writes an error and nothing is changed, so `-NoClobber` cannot be bypassed.
+- REST `Set-Secret` replaces the stored secret of an existing account (exact `name` match in the target safe) via `Invoke-PASCPMOperation -ChangeTask -NewCredentials` instead of always adding a new account. `PlatformId`, `address` and `userName` are not changed; supplied `platformAccountProperties` are updated before the secret. Several matching accounts write an error and nothing is added or updated. Only the account that `Get-Secret` resolves for the same name with the vault's own parameters is updated; a match in a `-Metadata` safe outside that scope writes an error and nothing is changed, so `-NoClobber` cannot be bypassed.
 
 ### Fixed
 
@@ -44,7 +44,6 @@ All notable changes to this project are documented here. The format is based on 
 ### Security
 
 - `AuthType = 'ServiceUser'`: IdentityCommand (which psPAS uses for the login) keeps its last invocation, including the login `PSCredential`, plus results, errors and the token in its module session. The vault clears that state after every service user login (successful or not), on `Unregister-SecretVault` and when a session is rejected, so the password is not recoverable from the extension runspace. psPAS's own session is restored to the pre-login state and the cached copy keeps no `LastCommand`/`LastCommandResults`/`LastError`.
-- REST `Set-Secret` errors no longer include raw exception text, which could contain the secret; they report only the HTTP status code and CyberArk error code, with the secret value redacted.
 - A non-boolean string such as `'0'` or `'no'` for `SkipCertificateCheck` or `UseDefaultCredentials` no longer enables the switch.
 
 ### CI
