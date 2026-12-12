@@ -40,6 +40,7 @@ All notable changes to this project are documented here. The format is based on 
 - Non-terminating errors from `Get-CCPCredential` and `Get-AIMCredential` (CredentialRetriever 4.x) are now reported instead of silently returning nothing.
 - REST `Set-Secret` no longer writes the `Add-PASAccount` result to the pipeline; it emits no output on success.
 - README: `Get-Secret` example uses `-Vault`; removed the unsupported "omit `-Name`" instruction; documented the REST session runspace limitation.
+- CentralCredentialProvider: a vault parameter named `Keys` no longer hides the other vault parameters, so `AppID` and `URL` are still passed to `Get-CCPCredential`.
 
 ### Security
 
@@ -53,6 +54,7 @@ All notable changes to this project are documented here. The format is based on 
 - Devcontainer moved from Debian 10 to `devcontainers/base:bookworm` with the PowerShell feature.
 - CI runs on pull requests, pushes to main and tags only, skips docs-only changes, and cancels superseded runs.
 - Windows PowerShell 5.1 legs download dependencies with pwsh (Save-Module) instead of the slow inbox PowerShellGet.
+- Publishing stages only the production files (root manifest and `SecretManagement.CyberArk.Extension`); tests and test fixtures are no longer packaged. The staging fails if any `Tests` folder or `*.Tests.ps1` file is staged and validates the staged manifest with `Test-ModuleManifest`. Every CI leg runs the same check (`.github/scripts/New-ModuleStage.ps1`).
 
 ## [2.0.0] - 2026-10-23
 
