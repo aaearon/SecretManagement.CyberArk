@@ -1,4 +1,4 @@
-﻿BeforeAll {
+BeforeAll {
     Get-Module 'SecretManagement.CyberArk' | Remove-Module -Force
     Get-Module 'Microsoft.Powershell.SecretManagement' | Remove-Module -Force
 
@@ -188,7 +188,7 @@ Describe 'Set-Secret' {
         It 'writes an error with the exception text but never the secret when Add-PASAccount throws' {
             Mock Add-PASAccount -MockWith { throw 'safe is full' } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters @{ConnectionType = 'REST' } -Metadata $Full -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'n': safe is full."
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'n': safe is full"
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
         }
 
@@ -278,7 +278,7 @@ Describe 'Set-Secret' {
         It 'writes an error with the lookup failure and does not add when the lookup fails' {
             Mock Get-PASAccount -MockWith { throw 'lookup broke' } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to look up account 'n': lookup broke."
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to look up account 'n': lookup broke"
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
             Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
             Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
@@ -449,6 +449,16 @@ Describe 'Set-Secret' {
             function New-PsPasError ([string] $Text, [string] $Code = 'PASWS017E') {
                 [System.Management.Automation.ErrorRecord]::new([System.Exception]::new($Text), "$Code,Add-PASAccount", 'NotSpecified', $null)
             }
+        }
+
+        It 'shows the CyberArk message as is: <Case>' -ForEach @(
+            @{ Case = 'multiline with inner spacing'; Message = "Line one.`n  Line two:  details." }
+            @{ Case = 'trailing punctuation'; Message = 'Is this valid?!...' }
+            @{ Case = 'longer than 500 characters'; Message = ('A' * 600) + '.' }
+        ) {
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError "[400] $Message`n") } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': $Message (HTTP 400, PASWS017E)"
         }
 
         It 'includes the CyberArk message, HTTP status and error code' {

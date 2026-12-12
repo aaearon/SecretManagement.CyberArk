@@ -342,6 +342,25 @@ Describe 'REST sessions per vault' {
             Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
         }
 
+        It '<Mode>: a 401 from the secret update after the platform properties were patched keeps that information' -ForEach @(
+            @{ Mode = 'password mode'; Vault = 'A'; ParamName = 'Pw'; Hint = '*Unlock-SecretVault*' }
+            @{ Mode = 'Windows'; Vault = 'W'; ParamName = 'Win'; Hint = '*again*' }
+        ) {
+            Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith {
+                [PSCustomObject]@{ id = '7'; name = 'acct'; safeName = 'S'; platformAccountProperties = [PSCustomObject]@{ URL = 'old' } }
+            }
+            $Params = Get-Variable -Name $ParamName -ValueOnly
+            Mock Set-PASAccount -ModuleName $ExtensionModule.Name -MockWith {}
+            Mock Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -MockWith { throw '[401] Session expired' }
+            if ($Mode -ne 'Windows') { Unlock-SecretVault -Password $Password -VaultName $Vault -AdditionalParameters $Params }
+            Set-Secret -Name 'acct' -Secret $Password -VaultName $Vault -AdditionalParameters ($Params + @{ SafeName = 'S'; PlatformId = 'P' }) -Metadata @{ platformAccountProperties = @{ URL = 'new' } } -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike "*platform account properties of account 'acct' were updated*"
+            "$Err" | Should -BeLike $Hint
+            Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            Should -Invoke New-PASSession -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
         It 'Windows: does not retry a mutation after a non-401 failure' {
             Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith { $global:SmcaTest.Calls.Add("Get-PASAccount:$($global:SmcaTest.Ambient.User)") }
             $global:SmcaTest.Fail['Add-PASAccount'] = @('The operation has timed out')
