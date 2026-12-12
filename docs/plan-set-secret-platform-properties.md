@@ -29,13 +29,14 @@ Branch `aaearon/set-secret-platform-properties`, based on `aaearon/privilege-clo
   property: `replace` on `/platformAccountProperties/<name as on the account>` when the looked-up account already has
   it (case-insensitive), else `add` (JSON patch `replace` needs an existing target). Then `Invoke-PASCPMOperation`
   for the secret. A property failure stops before the secret ("its secret was not updated"); a secret failure after
-  properties were patched says "(its platform account properties were updated)". `address`/`userName` on update are
+  properties were patched says "(its platform account properties were updated)"; if that failure is a 401 on a
+  managed session, the note is kept next to the unlock/retry instruction (`Write-RestError -Note`), nothing retried. `address`/`userName` on update are
   unchanged behaviour (not compared, not changed). No properties: `Set-PASAccount` is not called.
 - Get-SecretInfo round trip: skipped. SecretManagement metadata values must be string, int or DateTime, so a nested
   `platformAccountProperties` cannot be returned, and flattening it would diverge from the documented input form.
 - Errors: `Write-RestError` always uses `Get-RestErrorDetail`, giving
-  `<message>: <CyberArk text> (HTTP <status>, <ErrorCode>)` for all REST errors (status prefix stripped, whitespace
-  collapsed, capped at 500 characters). The CyberArk text is shown as is: CyberArk does not echo secret values, and
+  `<message>: <CyberArk text> (HTTP <status>, <ErrorCode>)` for all REST errors. The CyberArk text is shown verbatim (only
+  psPAS's `[status] ` prefix and outer whitespace removed; no collapsing, cap or punctuation changes): CyberArk does not echo secret values, and
   the module never interpolates the secret into its own messages. (An interim secret-exposure scanner with decoding
   and fragment checks was removed by user decision; `-Sanitize`/`-Secret` and the error-code redaction went with it.)
 - Hashtables with user-chosen keys (Metadata, platform properties, `Get-CaseInsensitiveValue` tables) are read through
