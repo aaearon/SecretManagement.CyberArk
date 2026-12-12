@@ -38,7 +38,7 @@ Branch `aaearon/set-secret-platform-properties`, based on `aaearon/privilege-clo
   collapsed, capped at 500 characters). With `-Secret` (all Set-Secret calls) the text is replaced by
   `(error message withheld)` when `Test-SecretExposure` finds the secret. It inspects the raw message before any
   formatting, plus forms repeatedly (4 rounds, chained) URL-decoded, HTML-decoded (incl. numeric/hex entities) and
-  JSON-unescaped (incl. `\uXXXX`), each also with whitespace removed; it searches every form, ignoring case, for every
+  JSON-unescaped in one left-to-right pass (incl. `\uXXXX`, so a decoded backslash never starts another escape), each also with whitespace removed; it searches every form, ignoring case, for every
   6-character fragment (whole value when shorter) of the secret and of the secret without whitespace, and for the
   whole secret URL/HTML/JSON/base64 (UTF-8, UTF-16) encoded. Any decoding error withholds the message (fail closed).
   Codes keep the existing redaction. `-Sanitize` was removed.

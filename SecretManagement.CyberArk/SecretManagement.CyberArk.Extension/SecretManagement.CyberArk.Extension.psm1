@@ -478,12 +478,13 @@ function Get-PlatformPropertyOperations {
 }
 
 function ConvertFrom-JsonEscape {
-    # Decodes JSON string escapes (\uXXXX, \" \\ \/ \b \f \n \r \t); anything else is left as is.
+    # Decodes JSON string escapes (\uXXXX, \" \\ \/ \b \f \n \r \t) in one left-to-right pass, so a decoded character
+    # (for example a backslash from \) is never re-interpreted as part of another escape. Anything else is kept.
     param ([string] $Text)
-    $Text = [regex]::Replace($Text, '\\u([0-9a-fA-F]{4})', { param($M) [string][char][Convert]::ToInt32($M.Groups[1].Value, 16) })
-    [regex]::Replace($Text, '\\(["\\/bfnrt])', {
+    [regex]::Replace($Text, '\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))', {
             param($M)
-            switch -CaseSensitive ($M.Groups[1].Value) { 'b' { "`b" } 'f' { "`f" } 'n' { "`n" } 'r' { "`r" } 't' { "`t" } default { $_ } }
+            if ($M.Groups[1].Success) { return [string][char][Convert]::ToInt32($M.Groups[1].Value, 16) }
+            switch -CaseSensitive ($M.Groups[2].Value) { 'b' { "`b" } 'f' { "`f" } 'n' { "`n" } 'r' { "`r" } 't' { "`t" } default { $_ } }
         })
 }
 
