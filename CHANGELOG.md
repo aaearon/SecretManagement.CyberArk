@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-12
+
+### Breaking changes
+
+- Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) are strict: values that were previously treated as true (for example `'yes'`) are now rejected with an error. See Changed.
+- REST `Set-Secret` updates the secret of an existing account with the same name instead of adding a duplicate account. See Changed.
+- The root module manifest no longer exports the extension functions (`Get-Secret`, `Set-Secret`, `Remove-Secret`, `Get-SecretInfo`, `Test-SecretVault`). Use the `Microsoft.PowerShell.SecretManagement` cmdlets.
+- REST error messages have a new format that includes the CyberArk error message, HTTP status and error code. Update anything that parses them.
+
 ### Added
 
 - REST authentication inside the vault: new vault parameters `BaseURI`, `AuthType` (`CyberArk` default, `LDAP`, `Windows`), `AuthUserName` and `PVWAAppName`. Password logins use `Unlock-SecretVault -Name <vault> -Password <SecureString>`; the password is not kept, only the resulting psPAS session, per vault and in memory. `Windows` logs in with integrated authentication on first use.
@@ -13,7 +22,6 @@ All notable changes to this project are documented here. The format is based on 
 - REST `Test-SecretVault` with `BaseURI` validates the authentication parameters and calls `Get-PASLoggedOnUser` with the vault's session; a locked password-mode vault returns `$false` with the unlock instruction.
 - `Unregister-SecretVault` discards the vault's session. Without `BaseURI`, REST vaults behave as before.
 - REST Privilege Cloud (Shared Services) login with an Identity service user: `AuthType = 'ServiceUser'` with `AuthUserName` and either `TenantSubdomain` or both `IdentityTenantURL` and `PrivilegeCloudURL` (`https://`), unlocked with `Unlock-SecretVault -Password` like `CyberArk`/`LDAP` (`New-PASSession -ServiceUser`). The tenant settings are part of the session configuration; `BaseURI`, both tenant forms together, or tenant settings with another `AuthType` are rejected. Needs the IdentityCommand module (not a required module; a missing module is reported at unlock). `Test-SecretVault` on such a vault needs psPAS 8.0.0 or later (older `Get-PASLoggedOnUser` is self-hosted only) and otherwise returns `$false` naming that version.
-
 - REST `Set-Secret` sets platform account properties (CyberArk `platformAccountProperties`, for example a `URL` the platform makes mandatory): pass them as a nested hashtable in `-Metadata @{ ...; platformAccountProperties = @{ URL = '...' } }` (string, int or bool values; anything else writes an error and nothing is sent). A new account gets them through `Add-PASAccount -platformAccountProperties`; an existing account is first updated with `Set-PASAccount` JSON-patch operations (`replace` for properties it has, `add` for new ones), then its secret. Previously such platforms failed with `PASWS017E Missing Mandatory parameter`.
 
 ### Changed
