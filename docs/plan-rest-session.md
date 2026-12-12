@@ -86,7 +86,8 @@ every account. Without `BaseURI` the old ambient-session check is unchanged.
 ## Out of scope
 
 Caller-to-vault session handoff (AppDomain), fetching login credentials from another vault inside the extension,
-RADIUS/PKI/SAML/OAuth/Privilege Cloud identity logins, server-side logoff on unregister, persistent credentials.
+RADIUS/PKI/SAML/OAuth/Privilege Cloud identity (interactive) logins (Privilege Cloud service users: see
+`plan-privilege-cloud-login.md`), server-side logoff on unregister, persistent credentials.
 
 ## Unverified
 

@@ -77,8 +77,8 @@ Specify `REST` as the `ConnectionType` and the PVWA address as `BaseURI`. The va
 | Parameter | Meaning |
 |---|---|
 | `BaseURI` | PVWA address, `https://` only. |
-| `AuthType` | `CyberArk` (default), `LDAP`, or `Windows` (integrated authentication as the current Windows identity). Other values are rejected. |
-| `AuthUserName` | Login name for `CyberArk` and `LDAP`. It is separate from the `userName` account default used by `Set-Secret`. |
+| `AuthType` | `CyberArk` (default), `LDAP`, `Windows` (integrated authentication as the current Windows identity), or `ServiceUser` (Privilege Cloud, see below). Other values are rejected. |
+| `AuthUserName` | Login name for `CyberArk`, `LDAP` and `ServiceUser`. It is separate from the `userName` account default used by `Set-Secret`. |
 | `PVWAAppName` | Optional PVWA application name, passed to `New-PASSession -PVWAAppName`. |
 | `SkipCertificateCheck` | Not supported with `BaseURI`: `true` is rejected with an error (unlock, every operation and `Test-SecretVault`), `false` is accepted. psPAS keeps certificate bypass outside its session (module state on PowerShell 7, process-wide policy on Windows PowerShell 5.1) and does not restore it per session, so it would also apply to other vaults. Trust the PVWA certificate instead. |
 
@@ -110,6 +110,24 @@ Unlock-SecretVault -Name CyberArk -Password $Login.Password -ErrorAction Stop
 - **Expiry:** when CyberArk rejects the session (HTTP 401), the session is discarded and the command writes an error asking you to run `Unlock-SecretVault` again. Nothing is retried for password logins. 403, network and server errors are reported as they are.
 - **Windows:** no unlock is needed; the vault logs in with `New-PASSession -UseDefaultCredentials` (the identity running PowerShell) on first use. After a 401 from a read-only call (account lookup, `Get-SecretInfo` listing, the `Test-SecretVault` check) it logs in again once and repeats the command once. A 401 from a call with side effects (password retrieval, adding, updating or removing an account) is not repeated: the session is discarded and the command writes an error asking you to run it again, which logs in anew. `Unlock-SecretVault` also works and starts a fresh session (the password is ignored).
 - `Unregister-SecretVault` discards the vault's session.
+
+#### Privilege Cloud (Shared Services) with an Identity service user
+
+Set `AuthType = 'ServiceUser'`, `AuthUserName` to the service user (for example `svc-secrets@cyberark.cloud.1234`), and the tenant either as `TenantSubdomain` (the `<subdomain>` of `https://<subdomain>.cyberark.cloud`; psPAS looks up the Identity and Privilege Cloud addresses) or as both `IdentityTenantURL` and `PrivilegeCloudURL` (`https://` only). Do not set `BaseURI`; combining it, or both tenant forms, with `ServiceUser` is rejected, as are the tenant parameters with any other `AuthType`. The vault logs in with `New-PASSession -ServiceUser` and the same `Unlock-SecretVault -Password` flow, session handling and expiry rules as `CyberArk`/`LDAP`.
+
+```powershell
+Register-SecretVault -Name CyberArkCloud -ModuleName SecretManagement.CyberArk -VaultParameters @{
+    ConnectionType  = 'REST'
+    AuthType        = 'ServiceUser'
+    TenantSubdomain = '<subdomain>'
+    AuthUserName    = '<service user>'
+}
+Unlock-SecretVault -Name CyberArkCloud -Password (Read-Host 'Service user password' -AsSecureString) -ErrorAction Stop
+```
+
+- psPAS logs service users in through the [IdentityCommand](https://github.com/pspete/IdentityCommand) module. It is not installed with this extension: run `Install-Module IdentityCommand`. Without it, `Unlock-SecretVault` fails with an error saying so.
+- psPAS 7.0.242 can log in, but its `Get-PASLoggedOnUser` supports only self-hosted PVWA, so `Test-SecretVault` on a `ServiceUser` vault needs psPAS 8.0.0 or later and otherwise returns `$false` with an error naming that version. `Get-Secret` and the other commands do not need it.
+- The session is tied to the tenant: changing `TenantSubdomain` (compared case-insensitively), either URL, `AuthUserName` or `PVWAAppName` locks the vault again.
 
 Without `BaseURI` the vault keeps its previous behaviour and uses whatever psPAS session exists in the vault's runspace; through the public cmdlets there is none, so commands write 'Failed to get PASSession. Run New-PASSession again.'
 
@@ -171,8 +189,8 @@ Returns `PSCredential`-typed entries with a fixed metadata allowlist (string, in
 
 Checks the vault per `ConnectionType`, without calling the Credential Provider services:
 
-- `REST` with `BaseURI`: validates the authentication parameters, then calls `Get-PASLoggedOnUser` with the vault's session (Windows logs in first if needed). A password-mode vault that is not unlocked returns `$false` with the unlock instruction and does not prompt. This checks authentication and connectivity, not access to particular accounts.
-- `REST` without `BaseURI`: an active `PASSession` with a populated `BaseURI`.
+- `REST` with `BaseURI` or `AuthType = 'ServiceUser'`: validates the authentication parameters, then calls `Get-PASLoggedOnUser` with the vault's session (Windows logs in first if needed). A password-mode vault that is not unlocked returns `$false` with the unlock instruction and does not prompt. This checks authentication and connectivity, not access to particular accounts. `ServiceUser` vaults need psPAS 8.0.0 or later for this check.
+- `REST` without either: an active `PASSession` with a populated `BaseURI`.
 - `CredentialProvider`: `AppID` is set and `Get-AIMCredential` is available.
 - `CentralCredentialProvider`: `AppID` and `URL` are set and `Get-CCPCredential` is available.
 

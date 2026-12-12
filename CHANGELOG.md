@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format is based on 
 - `SkipCertificateCheck = $true` is rejected for vaults with `BaseURI`, because psPAS keeps certificate bypass outside its session (sticky on PowerShell 7, process-wide on Windows PowerShell 5.1) and it would leak into other vaults' requests.
 - REST `Test-SecretVault` with `BaseURI` validates the authentication parameters and calls `Get-PASLoggedOnUser` with the vault's session; a locked password-mode vault returns `$false` with the unlock instruction.
 - `Unregister-SecretVault` discards the vault's session. Without `BaseURI`, REST vaults behave as before.
+- REST Privilege Cloud (Shared Services) login with an Identity service user: `AuthType = 'ServiceUser'` with `AuthUserName` and either `TenantSubdomain` or both `IdentityTenantURL` and `PrivilegeCloudURL` (`https://`), unlocked with `Unlock-SecretVault -Password` like `CyberArk`/`LDAP` (`New-PASSession -ServiceUser`). The tenant settings are part of the session configuration; `BaseURI`, both tenant forms together, or tenant settings with another `AuthType` are rejected. Needs the IdentityCommand module (not a required module; a missing module is reported at unlock). `Test-SecretVault` on such a vault needs psPAS 8.0.0 or later (older `Get-PASLoggedOnUser` is self-hosted only) and otherwise returns `$false` naming that version.
 
 ### Changed
 
