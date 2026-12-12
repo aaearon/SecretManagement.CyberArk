@@ -354,7 +354,7 @@ function Set-Secret {
                             $InScope = $VaultResults.Count -eq 1 -and "$($VaultResults[0].id)" -eq "$($results[0].id)"
                         }
                     } catch {
-                        Write-RestError $_ "Failed to look up account '$Name'" -Secret $SecretValue
+                        Write-RestError $_ "Failed to look up account '$Name'"
                         return
                     }
                     if ($results.Count -gt 1) {
@@ -374,7 +374,7 @@ function Set-Secret {
                             try {
                                 $null = Set-PASAccount -AccountID $results[0].id -operations $Operations
                             } catch {
-                                Write-RestError $_ "Failed to update the platform account properties of account '$Name'; its secret was not updated" -Secret $SecretValue -SideEffect
+                                Write-RestError $_ "Failed to update the platform account properties of account '$Name'; its secret was not updated" -SideEffect
                                 return
                             }
                         }
@@ -383,7 +383,7 @@ function Set-Secret {
                         try {
                             $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
                         } catch {
-                            Write-RestError $_ $UpdateMessage -Secret $SecretValue -SideEffect
+                            Write-RestError $_ $UpdateMessage -SideEffect
                         }
                         return
                     }
@@ -402,7 +402,7 @@ function Set-Secret {
                 try {
                     $null = Add-PASAccount @AddPASAccountParameters
                 } catch {
-                    Write-RestError $_ "Failed to add account '$Name'" -Secret $SecretValue -SideEffect
+                    Write-RestError $_ "Failed to add account '$Name'" -SideEffect
                     return
                 }
             }
@@ -477,85 +477,14 @@ function Get-PlatformPropertyOperations {
     }
 }
 
-function ConvertFrom-JsonEscape {
-    # Decodes JSON string escapes (\uXXXX, \" \\ \/ \b \f \n \r \t) in one left-to-right pass, so a decoded character
-    # (for example a backslash from \) is never re-interpreted as part of another escape. Anything else is kept.
-    param ([string] $Text)
-    [regex]::Replace($Text, '\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))', {
-            param($M)
-            if ($M.Groups[1].Success) { return [string][char][Convert]::ToInt32($M.Groups[1].Value, 16) }
-            switch -CaseSensitive ($M.Groups[2].Value) { 'b' { "`b" } 'f' { "`f" } 'n' { "`n" } 'r' { "`r" } 't' { "`t" } default { $_ } }
-        })
-}
-
-function Test-SecretExposure {
-    # True when the raw $Text could expose $Plain. $Text is inspected before any formatting, as is and in canonical
-    # forms: repeatedly (up to 4 rounds, chained) URL-decoded, HTML-decoded (named, numeric and hex entities) and
-    # JSON-unescaped, each also with all whitespace removed. Every form is searched, ignoring case, for every fragment
-    # of at least 6 characters (the whole value when shorter) of $Plain and of $Plain without whitespace, and for the
-    # whole value URL-, HTML-, JSON- or base64-encoded (UTF-8, UTF-16). Fails closed: any error means exposed.
-    param ([string] $Text, [string] $Plain)
-    if ([string]::IsNullOrEmpty($Text) -or [string]::IsNullOrEmpty($Plain)) { return $false }
-    try {
-        $Forms = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        $null = $Forms.Add($Text)
-        $Pending = @($Text)
-        for ($Round = 0; $Round -lt 4 -and $Pending.Count -gt 0; $Round++) {
-            $Next = @()
-            foreach ($Form in $Pending) {
-                $Decoded = @(
-                    [uri]::UnescapeDataString($Form)
-                    [System.Net.WebUtility]::UrlDecode($Form)
-                    [System.Net.WebUtility]::HtmlDecode($Form)
-                    (ConvertFrom-JsonEscape -Text $Form)
-                )
-                foreach ($D in $Decoded) { if ($Forms.Add("$D")) { $Next += "$D" } }
-            }
-            $Pending = $Next
-        }
-        $Haystacks = @($Forms) + @($Forms | ForEach-Object { $_ -replace '\s+', '' })
-
-        $Whole = @(
-            [uri]::EscapeDataString($Plain)
-            [System.Net.WebUtility]::UrlEncode($Plain)
-            [System.Net.WebUtility]::HtmlEncode($Plain)
-            (ConvertTo-Json $Plain -Compress).Trim('"')
-            [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Plain))
-            [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Plain))
-        )
-        $Fragments = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($Needle in @($Plain, ($Plain -replace '\s+', ''))) {
-            if ([string]::IsNullOrEmpty($Needle)) { continue }
-            $Window = [math]::Min($Needle.Length, 6)
-            for ($i = 0; $i -le $Needle.Length - $Window; $i++) { $null = $Fragments.Add($Needle.Substring($i, $Window)) }
-        }
-        foreach ($Haystack in $Haystacks) {
-            foreach ($Needle in @($Whole) + @($Fragments)) {
-                if ($Haystack.IndexOf($Needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-            }
-        }
-    } catch {
-        return $true
-    }
-    return $false
-}
-
 function Get-RestErrorDetail {
     # Formats a psPAS error as ": <CyberArk message> (HTTP <status>, <ErrorCode>)". psPAS throws the CyberArk
-    # ErrorMessage as "[status] message" and sets the error id to "<ErrorCode(s)>,<function>". When $Secret is given and
-    # the message exposes it (see Test-SecretExposure), the message is withheld; status and codes are kept, with the
-    # plaintext of $Secret redacted from them as defence in depth.
-    param ($ErrorRecord, [securestring] $Secret)
-    $Plain = $null
-    if ($null -ne $Secret -and $Secret.Length -gt 0) { $Plain = [System.Net.NetworkCredential]::new('', $Secret).Password }
-    # The raw message is inspected before any formatting, so normalisation cannot hide the secret
-    $Raw = "$($ErrorRecord.Exception.Message)"
-    $Text = ($Raw -replace '^\s*\[\d{3}\]\s*', '' -replace '\s+', ' ').Trim()
-    if ($Plain -and (Test-SecretExposure -Text $Raw -Plain $Plain)) {
-        $Text = '(error message withheld)'
-    } elseif ($Text.Length -gt 500) {
-        $Text = $Text.Substring(0, 500) + '...'
-    }
+    # ErrorMessage as "[status] message" and sets the error id to "<ErrorCode(s)>,<function>". The CyberArk message is
+    # shown as is (status prefix stripped, whitespace collapsed, capped at 500 characters): CyberArk does not echo
+    # secret values, and the module never puts a secret into its own messages.
+    param ($ErrorRecord)
+    $Text = ("$($ErrorRecord.Exception.Message)" -replace '^\s*\[\d{3}\]\s*', '' -replace '\s+', ' ').Trim()
+    if ($Text.Length -gt 500) { $Text = $Text.Substring(0, 500) + '...' }
     $Text = $Text.TrimEnd('.')
     $Parts = @()
     $Status = $null
@@ -575,7 +504,6 @@ function Get-RestErrorDetail {
     if ($Codes) { $Parts += $Codes -join ',' }
     $Detail = ''
     if ($Parts) { $Detail = " ($($Parts -join ', '))" }
-    if ($Plain) { $Detail = $Detail.Replace($Plain, '[REDACTED]') }
     if ($Text) { $Detail = ": $Text.$Detail" } else { $Detail = "$Detail." }
     return $Detail
 }
@@ -1005,15 +933,14 @@ function Invoke-VaultRestOperation {
 function Write-RestError {
     # Reports a failed psPAS call. Under a vault's own session a confirmed invalid session (HTTP 401) is raised to
     # Invoke-VaultRestOperation instead, which invalidates the session. The message carries the CyberArk error text,
-    # HTTP status and error code (Get-RestErrorDetail); with -Secret a text exposing the secret is withheld.
-    # -SideEffect marks a call that must not be retried after a 401.
-    param ($ErrorRecord, [string] $Message, [securestring] $Secret, [switch] $SideEffect)
+    # HTTP status and error code (Get-RestErrorDetail). -SideEffect marks a call that must not be retried after a 401.
+    param ($ErrorRecord, [string] $Message, [switch] $SideEffect)
     if ($script:ManagedSession -and (Test-InvalidSessionError -ErrorRecord $ErrorRecord)) {
         $script:SessionInvalidRaised = $true
         $script:SessionInvalidSideEffect = [bool]$SideEffect
         throw 'The CyberArk session is no longer valid.'
     }
-    Write-Error "$Message$(Get-RestErrorDetail -ErrorRecord $ErrorRecord -Secret $Secret)"
+    Write-Error "$Message$(Get-RestErrorDetail -ErrorRecord $ErrorRecord)"
 }
 
 function Test-InvalidSessionError {

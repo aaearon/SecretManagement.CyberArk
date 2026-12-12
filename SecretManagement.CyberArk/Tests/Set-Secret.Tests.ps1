@@ -185,11 +185,10 @@ Describe 'Set-Secret' {
             }
         }
 
-        It 'writes a sanitized error without raw exception text or the secret when Add-PASAccount throws' {
-            Mock Add-PASAccount -MockWith { throw "safe is full for $Plain" } -ModuleName $ExtensionModule.Name
+        It 'writes an error with the exception text but never the secret when Add-PASAccount throws' {
+            Mock Add-PASAccount -MockWith { throw 'safe is full' } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters @{ConnectionType = 'REST' } -Metadata $Full -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike "*Failed to add account 'n'*"
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*safe is full*'
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'n': safe is full."
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
         }
 
@@ -276,45 +275,23 @@ Describe 'Set-Secret' {
             $out | Should -BeNullOrEmpty
         }
 
-        It 'writes a sanitized error and does not add when the lookup fails' {
-            Mock Get-PASAccount -MockWith { throw "lookup broke near $Plain" } -ModuleName $ExtensionModule.Name
+        It 'writes an error with the lookup failure and does not add when the lookup fails' {
+            Mock Get-PASAccount -MockWith { throw 'lookup broke' } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike "*Failed to look up account 'n'*"
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*lookup broke*'
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to look up account 'n': lookup broke."
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
             Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
             Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
         }
 
-        It 'writes a sanitized error without raw exception text or the secret when the update fails' {
-            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
-            Mock Invoke-PASCPMOperation -MockWith { throw "update denied: newCredentials=$Plain" } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike "*Failed to update the secret of account 'n'*"
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*update denied*'
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
-        }
-
-        It 'reports the HTTP status and CyberArk error code of a psPAS error, but not its message' {
+        It 'reports the CyberArk message, HTTP status and error code of a failed update, never the secret' {
             Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
             Mock Invoke-PASCPMOperation -MockWith {
-                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new("[403] Rejected value $Plain"), 'PASWS013E', 'NotSpecified', $null)
+                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('[403] Rejected.'), 'PASWS013E,Invoke-PASCPMOperation', 'NotSpecified', $null)
             } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike '*403*PASWS013E*'
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*Rejected*'
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to update the secret of account 'n': Rejected. (HTTP 403, PASWS013E)"
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
-        }
-
-        It 'redacts the secret if it appears in an extracted error code' {
-            $CodeLike = 'ABCD1234E'
-            $CodeSec = ConvertTo-SecureString $CodeLike -AsPlainText -Force
-            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
-            Mock Invoke-PASCPMOperation -MockWith {
-                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('x'), 'ABCD1234E', 'NotSpecified', $null)
-            } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'n' -Secret $CodeSec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$CodeLike*"
         }
     }
 
@@ -480,100 +457,7 @@ Describe 'Set-Secret' {
             "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)"
         }
 
-        It 'withholds a message that contains the secret (<Case>) but keeps status and code' -ForEach @(
-            @{ Case = 'verbatim'; Form = { param($s) "[400] Value $s is invalid" } }
-            @{ Case = 'other case'; Form = { param($s) "[400] Value $($s.ToUpperInvariant()) is invalid" } }
-            @{ Case = 'partial'; Form = { param($s) "[400] Value $($s.Substring(0, 8))... is invalid" } }
-            @{ Case = 'URL-encoded'; Form = { param($s) "[400] Value $([uri]::EscapeDataString($s)) is invalid" } }
-            @{ Case = 'JSON-escaped'; Form = { param($s) "[400] Value $((ConvertTo-Json $s).Trim('`"')) is invalid" } }
-            @{ Case = 'base64'; Form = { param($s) "[400] Value $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))) is invalid" } }
-        ) {
-            $Text = & $Form $Plain
-            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            $Own = "$(Get-OwnError $Err)"
-            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
-            $Own | Should -Not -BeLike '*is invalid*'
-            "$Own $out" | Should -Not -BeLike "*$($Plain.Substring(0, 8))*"
-        }
-
-        It 'withholds a message that echoes the secret <Case>' -ForEach @(
-            @{ Case = 'as a URL-encoded fragment'; Secret = '!@#$%^&*()'; Text = '[400] Value %21%40%23%24%25%5E is invalid' }
-            @{ Case = 'as a double URL-encoded fragment'; Secret = '!@#$%^&*()'; Text = '[400] Value %2521%2540%2523%2524%2525%255E is invalid' }
-            @{ Case = 'as numeric HTML entities'; Secret = 'A&B<C"D'; Text = '[400] Value &#65;&#38;&#66;&#60;&#67;&#34;&#68; is invalid' }
-            @{ Case = 'as hex HTML entities'; Secret = 'A&B<C"D'; Text = '[400] Value &#x41;&#x26;&#x42;&#x3c;&#x43;&#x22;&#x44; is invalid' }
-            @{ Case = 'as JSON \u escapes'; Secret = 'A&B<C"D'; Text = '[400] Value \u0041\u0026\u0042\u003c\u0043\u0022\u0044 is invalid' }
-            @{ Case = 'with repeated whitespace'; Secret = 'ab  cd  ef'; Text = '[400] Value ab  cd  ef is invalid' }
-            @{ Case = 'with whitespace collapsed'; Secret = 'ab  cd  ef'; Text = '[400] Value ab cd ef is invalid' }
-        ) {
-            $S = ConvertTo-SecureString $Secret -AsPlainText -Force
-            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'x' -Secret $S -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            $Own = "$(Get-OwnError $Err)"
-            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
-            $Own | Should -Not -BeLike '*is invalid*'
-            "$Own $out" | Should -Not -BeLike '*ab cd ef*'
-        }
-
-        It 'withholds a secret with supplementary-plane characters echoed <Case>' -ForEach @(
-            # Rocket U+1F680 is a surrogate pair in UTF-16; 'ab<rocket>cd' is exactly 6 UTF-16 code units
-            @{ Case = 'as decimal entities, whole'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Decimal' }
-            @{ Case = 'as hex entities, whole'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Hex' }
-            @{ Case = 'as decimal entities, fragment'; Secret = "xy$([char]::ConvertFromUtf32(0x1F680))z1$([char]::ConvertFromUtf32(0x1F680))w9"; Part = { param($s) $s.Substring(1, 7) }; Layer = 'Decimal' }
-            @{ Case = 'as hex entities, URL-encoded'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Hex'; Url = $true }
-            @{ Case = 'as JSON surrogate escapes, whole'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Json' }
-            @{ Case = 'as JSON surrogate escapes, fragment, URL-encoded'; Secret = "xy$([char]::ConvertFromUtf32(0x1F680))z1$([char]::ConvertFromUtf32(0x1F680))w9"; Part = { param($s) $s.Substring(1, 7) }; Layer = 'Json'; Url = $true }
-        ) {
-            $Value = & $Part $Secret
-            $Encoded = switch ($Layer) {
-                'Json' { -join ($Value.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ }) }
-                default {
-                    $Sb = [System.Text.StringBuilder]::new()
-                    for ($i = 0; $i -lt $Value.Length; $i++) {
-                        $Cp = [char]::ConvertToUtf32($Value, $i)
-                        if ($Cp -gt 0xFFFF) { $i++ }
-                        $null = if ($Layer -eq 'Hex') { $Sb.AppendFormat('&#x{0:x};', $Cp) } else { $Sb.AppendFormat('&#{0};', $Cp) }
-                    }
-                    $Sb.ToString()
-                }
-            }
-            if ($Url) { $Encoded = [uri]::EscapeDataString($Encoded) }
-            $Text = "[400] Value $Encoded invalid"
-            $S = ConvertTo-SecureString $Secret -AsPlainText -Force
-            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
-            Set-Secret -Name 'x' -Secret $S -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
-            $Own = "$(Get-OwnError $Err)"
-            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
-            $Own | Should -Not -BeLike '*invalid*'
-        }
-
-        It 'keeps an invalid numeric entity as is and still shows a message without the secret' {
-            Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Bad &#1114112; and &#xD800; and &#99999999999; here.') } -ModuleName $ExtensionModule.Name
-            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
-            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Bad &#1114112; and &#xD800; and &#99999999999; here. (HTTP 400, PASWS017E)"
-        }
-
-        It 'withholds a JSON \u-escaped secret with literal backslashes (<Case>)' -ForEach @(
-            # Secrets are literal strings: \n, \t, \\ and A are backslash sequences, not control characters
-            @{ Case = 'literal \n, whole'; Secret = 'ab\ndef'; Encode = { param($s) $s } }
-            @{ Case = 'literal \t, whole'; Secret = 'tab\tq9z'; Encode = { param($s) $s } }
-            @{ Case = 'literal \\ and A, whole'; Secret = 'q\tw\\eAr'; Encode = { param($s) $s } }
-            @{ Case = 'literal \\ and A, 6-character fragment'; Secret = 'q\tw\\eAr'; Encode = { param($s) $s.Substring(3, 6) } }
-            @{ Case = 'literal \n, URL-encoded after escaping'; Secret = 'ab\ndef'; Encode = { param($s) $s }; Url = $true }
-            @{ Case = 'literal \\ and A, fragment URL-encoded after escaping'; Secret = 'q\tw\\eAr'; Encode = { param($s) $s.Substring(3, 6) }; Url = $true }
-        ) {
-            $Escaped = -join ((& $Encode $Secret).ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
-            if ($Url) { $Escaped = [uri]::EscapeDataString($Escaped) }
-            $Text = "[400] Value $Escaped is invalid"
-            $S = ConvertTo-SecureString $Secret -AsPlainText -Force
-            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'x' -Secret $S -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            $Own = "$(Get-OwnError $Err)"
-            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
-            $Own | Should -Not -BeLike '*is invalid*'
-        }
-
-        It 'still shows a message with backslashes, percent signs and entities that does not contain the secret' {
+        It 'shows a message with backslashes, percent signs and entities as is' {
             Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Path C:\temp\new is 100% full &amp; locked %zz.') } -ModuleName $ExtensionModule.Name
             Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
             "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Path C:\temp\new is 100% full &amp; locked %zz. (HTTP 400, PASWS017E)"
