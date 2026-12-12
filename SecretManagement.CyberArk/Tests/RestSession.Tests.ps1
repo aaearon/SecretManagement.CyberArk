@@ -357,7 +357,8 @@ Describe 'REST sessions per vault' {
             Remove-Secret -Name 'acct' -VaultName 'A' -AdditionalParameters $Pw
             Mock Get-PASAccount -ModuleName $ExtensionModule.Name -MockWith { $global:SmcaTest.Calls.Add("Get-PASAccount:$($global:SmcaTest.Ambient.User)") }
             Set-Secret -Name 'n' -Secret $Password -VaultName 'A' -AdditionalParameters ($Pw + @{ SafeName = 'S'; PlatformId = 'P' })
-            $global:SmcaTest.Calls | Should -Be @('Get-PASAccount:alice', 'Get-PASAccount:alice', 'Remove-PASAccount:alice', 'Get-PASAccount:alice', 'Add-PASAccount:alice')
+            # Set-Secret: a search without an exact match is followed by a listing of the target safe before adding
+            $global:SmcaTest.Calls | Should -Be @('Get-PASAccount:alice', 'Get-PASAccount:alice', 'Remove-PASAccount:alice', 'Get-PASAccount:alice', 'Get-PASAccount:alice', 'Add-PASAccount:alice')
             $global:SmcaTest.Ambient.User | Should -Be 'ambient'
         }
     }
