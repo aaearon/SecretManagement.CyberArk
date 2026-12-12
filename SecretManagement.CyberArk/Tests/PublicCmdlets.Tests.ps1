@@ -73,6 +73,17 @@ Describe 'Public SecretManagement cmdlets' {
         $Result.SetWithoutSafe | Should -BeLike '*missing: SafeName*'
     }
 
+    It 'passes a nested platformAccountProperties hashtable in -Metadata from public Set-Secret to the extension' {
+        Assert-Isolated
+        $Result.SetNestedMetadataError | Should -BeNullOrEmpty
+        $Record = $Result.Echo | Where-Object { $_.Function -eq 'Set-Secret' -and $_.Name -eq 'nested' } | Select-Object -Last 1
+        $Record | Should -Not -BeNullOrEmpty
+        $Record.Metadata.platformAccountProperties.Type | Should -Be 'Hashtable'
+        $Record.Metadata.platformAccountProperties.Value.URL | Should -Be 'GitHub'
+        $Record.Metadata.platformAccountProperties.Value.Port | Should -Be 22
+        $Record.Metadata.platformAccountProperties.Value.Enabled | Should -BeTrue
+    }
+
     It 'binds a piped object to -Name only; the extension PASAccount parameter is not reachable through public Get-Secret' {
         Assert-Isolated
         $Result.PublicGetSecretHasPASAccount | Should -BeFalse
@@ -80,6 +91,46 @@ Describe 'Public SecretManagement cmdlets' {
         $Record.Bound | Should -Contain 'Name'
         $Record.Bound | Should -Not -Contain 'PASAccount'
         $Record.Name | Should -BeLike '*acct*'
+    }
+}
+
+Describe 'Public Unlock-SecretVault (REST, stand-in psPAS)' {
+    It 'reports the vault as locked before unlocking' {
+        Assert-Isolated
+        $Result.GetBeforeUnlock | Should -BeLike '*Unlock-SecretVault*' -Because $Stderr
+    }
+
+    It 'reaches the extension and keeps the session for a following public Get-Secret' {
+        Assert-Isolated
+        $Result.UnlockOutput | Should -Be 0
+        $Result.GetAfterUnlockError | Should -BeNullOrEmpty
+        $Result.GetAfterUnlock | Should -Be 'alice@https://pvwa.example'
+        $Result.TestAfterUnlock | Should -BeTrue
+    }
+
+    It 'propagates a failed unlock and locks the vault again' {
+        Assert-Isolated
+        $Result.FailedUnlock | Should -BeLike '*Authentication failure*'
+        $Result.GetAfterFailedUnlock | Should -BeLike '*Unlock-SecretVault*'
+    }
+
+    It 'public Get-SecretInfo lists a vault whose account names repeat across safes, leaving out the repeated name' {
+        Assert-Isolated
+        $Result.ListError | Should -BeNullOrEmpty -Because $Stderr
+        @($Result.ListNames) | Should -Be @('listed')
+    }
+
+    It 'logs in a Privilege Cloud service user and keeps the session for a following public Get-Secret' {
+        Assert-Isolated
+        $Result.CloudUnlockOutput | Should -Be 0 -Because $Stderr
+        $Result.CloudGetAfterUnlockError | Should -BeNullOrEmpty
+        $Result.CloudGetAfterUnlock | Should -Be 'svc@cyberark.cloud.1@https://tenant1.privilegecloud.cyberark.cloud/PasswordVault'
+    }
+
+    It 'Test-SecretVault on a service user vault names the psPAS version it needs when psPAS is older than 8.0.0' {
+        Assert-Isolated
+        $Result.CloudTest | Should -BeFalse
+        $Result.CloudTestError | Should -BeLike '*psPAS 8.0.0*'
     }
 }
 
