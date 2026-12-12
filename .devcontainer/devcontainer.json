@@ -1,24 +1,28 @@
-// For format details, see https://aka.ms/devcontainer.json. For config options, see the README at:
-// https://github.com/microsoft/vscode-dev-containers/tree/v0.163.1/containers/powershell
+// For format details, see https://aka.ms/devcontainer.json.
 {
 	"name": "PowerShell",
-	"dockerFile": "Dockerfile",
-
-	// Set *default* container specific settings.json values on container create.
-	"settings": { 
-		"terminal.integrated.shell.linux": "/bin/bash"
+	"build": {
+		"dockerfile": "Dockerfile"
 	},
 
-	// Add the IDs of extensions you want installed when the container is created.
-	"extensions": [
-		"ms-vscode.powershell"
-	],
+	// PowerShell is installed by this feature (pwsh is not in the base image).
+	"features": {
+		"ghcr.io/devcontainers/features/powershell:2": {}
+	},
+
+	// Runs in bash after the features are installed, which is why we call `pwsh`.
+	"postCreateCommand": "pwsh -NoProfile -Command \"Set-PSRepository -Name PSGallery -InstallationPolicy Trusted; Install-Module Microsoft.PowerShell.SecretManagement -MinimumVersion 1.1.2 -Scope CurrentUser -Force; Install-Module psPAS -MinimumVersion 7.0.242 -Scope CurrentUser -Force; Install-Module CredentialRetriever -MinimumVersion 4.0.0 -Scope CurrentUser -Force; Install-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99 -Scope CurrentUser -Force\"",
+
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"ms-vscode.powershell"
+			]
+		}
+	},
 
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
-
-	// Uncomment the next line to run commands after the container is created. This gets run in bash which is why we call `pwsh`.
-	// "postCreateCommand": "pwsh -c '$PSVersionTable'",
 
 	// Comment out connect as root instead. More info: https://aka.ms/vscode-remote/containers/non-root.
 	"remoteUser": "vscode"

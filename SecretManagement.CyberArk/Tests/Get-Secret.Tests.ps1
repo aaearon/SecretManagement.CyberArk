@@ -1,4 +1,4 @@
-﻿# Credit for most of this goes to https://github.com/JustinGrote/SecretManagement.KeePass/blob/main/SecretManagement.KeePass/Tests/Get-Secret.Tests.ps1
+# Credit for most of this goes to https://github.com/JustinGrote/SecretManagement.KeePass/blob/main/SecretManagement.KeePass/Tests/Get-Secret.Tests.ps1
 BeforeAll {
     Get-Module 'SecretManagement.CyberArk' | Remove-Module -Force
     Get-Module 'Microsoft.Powershell.SecretManagement' | Remove-Module -Force
@@ -188,6 +188,52 @@ Describe 'Get-Secret' {
             Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
         }
 
+        Context 'isUse vault parameter' {
+            BeforeEach {
+                Mock Get-PASAccount -MockWith { [PSCustomObject]@{ name = 'admin'; userName = 'admin'; Id = '1' } } -ModuleName $ExtensionModule.Name
+                Mock Get-PASAccountPassword -MockWith {
+                    $R = [PSCustomObject]@{ Password = 'fake' }
+                    $R | Add-Member -MemberType ScriptMethod -Name ToSecureString -Value { $this.Password | ConvertTo-SecureString -AsPlainText -Force }
+                    $R
+                } -ModuleName $ExtensionModule.Name
+            }
+
+            It 'writes an error naming isUse and looks nothing up for invalid value <Value>' -TestCases @(
+                @{ Value = 'no' }, @{ Value = 'yes' }, @{ Value = 'banana' }, @{ Value = 2 }, @{ Value = @(1) }
+            ) {
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $Value }) -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+                "$Err" | Should -BeLike '*isUse*'
+                Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            }
+
+            It 'validates isUse before checking the PASSession' {
+                Mock Get-PASSession -MockWith { throw 'no session' } -ModuleName $ExtensionModule.Name
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = 'banana' }) -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+                "$Err" | Should -BeLike '*isUse*'
+                "$Err" | Should -Not -BeLike '*PASSession*'
+            }
+
+            It 'passes isUse as $true for valid true value <Value>' -TestCases @(
+                @{ Value = $true }, @{ Value = 1 }, @{ Value = '1' }, @{ Value = ' TRUE ' }
+            ) {
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $Value }) | Should -BeOfType System.Management.Automation.PSCredential
+                Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $isUse -is [bool] -and $isUse }
+            }
+
+            It 'does not pass isUse for valid false value <Value>' -TestCases @(
+                @{ Value = $false }, @{ Value = 0 }, @{ Value = '0' }, @{ Value = 'false' }
+            ) {
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $Value }) | Should -BeOfType System.Management.Automation.PSCredential
+                Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('isUse') }
+            }
+
+            It 'treats a $null isUse as not set and does not pass isUse' {
+                Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ isUse = $null }) | Should -BeOfType System.Management.Automation.PSCredential
+                Should -Invoke -CommandName Get-PASAccountPassword -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('isUse') }
+            }
+        }
+
         It 'should have a PASAccount parameter' {
             'PASAccount' | Should -BeIn ((Get-Command -Module $ExtensionModule.Name -Name 'Get-Secret').Parameters.Keys)
         }
@@ -236,6 +282,13 @@ Describe 'Get-Secret' {
             "$Err" | Should -BeLike '*admin*CCP timed out*'
         }
 
+        # Soft-error mocks forward the bound -ErrorAction to Write-Error, as a real advanced function would honour it
+        It 'writes a retrieval error and returns nothing when Get-CCPCredential writes a non-terminating error' {
+            Mock Get-CCPCredential -MockWith { Write-Error 'CCP soft failure' -ErrorAction $(if ($PesterBoundParameters.ContainsKey('ErrorAction')) { $PesterBoundParameters['ErrorAction'] } else { 'Continue' }) } -ModuleName $ExtensionModule.Name
+            Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $VaultParams -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Failed to retrieve*admin*CCP soft failure*'
+        }
+
         Context 'vault parameter allowlist' {
             BeforeEach {
                 Mock Get-CCPCredential -MockWith (New-ProviderMock CCP 'svc-ccp' 'ccp-pass') -ModuleName $ExtensionModule.Name
@@ -275,6 +328,40 @@ Describe 'Get-Secret' {
                 $null = Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $Params
                 $global:CCPBound | Should -Not -Contain 'UseDefaultCredentials'
                 $global:CCPBound | Should -Contain 'SkipCertificateCheck'
+            }
+
+            It 'writes an error naming the switch and does not call Get-CCPCredential for invalid value <Value>' -TestCases @(
+                @{ Value = 'no' }, @{ Value = 'yes' }, @{ Value = 'banana' }, @{ Value = 2 }, @{ Value = @(1) }, @{ Value = $null }
+            ) {
+                foreach ($Switch in 'SkipCertificateCheck', 'UseDefaultCredentials', 'FailRequestOnPasswordChange') {
+                    $Params = @{ ConnectionType = 'CentralCredentialProvider'; AppID = 'banana'; URL = 'https://banana.com'; $Switch = $Value }
+                    Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $Params -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+                    "$Err" | Should -BeLike "*$Switch*"
+                }
+                Should -Invoke -CommandName Get-CCPCredential -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            }
+
+            It 'binds the switch for valid true value <Value>' -TestCases @(
+                @{ Value = $true }, @{ Value = 1 }, @{ Value = [long]1 }, @{ Value = '1' }, @{ Value = ' TRUE ' }
+            ) {
+                foreach ($Switch in 'SkipCertificateCheck', 'UseDefaultCredentials', 'FailRequestOnPasswordChange') {
+                    $Params = @{ ConnectionType = 'CentralCredentialProvider'; AppID = 'banana'; URL = 'https://banana.com'; $Switch = $Value }
+                    $null = Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $Params
+                    Should -Invoke -CommandName Get-CCPCredential -ModuleName $ExtensionModule.Name -Times 1 -Exactly -Scope It -ParameterFilter ([scriptblock]::Create("`$PesterBoundParameters['$Switch'] -eq `$true"))
+                }
+            }
+
+            It 'does not bind the switch for valid false value <Value>' -TestCases @(
+                @{ Value = $false }, @{ Value = 0 }, @{ Value = '0' }, @{ Value = ' False ' }
+            ) {
+                foreach ($Switch in 'SkipCertificateCheck', 'UseDefaultCredentials', 'FailRequestOnPasswordChange') {
+                    $Params = @{ ConnectionType = 'CentralCredentialProvider'; AppID = 'banana'; URL = 'https://banana.com'; $Switch = $Value }
+                    $null = Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $Params
+                }
+                Should -Invoke -CommandName Get-CCPCredential -ModuleName $ExtensionModule.Name -Times 3 -Exactly -ParameterFilter {
+                    -not $PesterBoundParameters.ContainsKey('SkipCertificateCheck') -and -not $PesterBoundParameters.ContainsKey('UseDefaultCredentials') -and
+                    -not $PesterBoundParameters.ContainsKey('FailRequestOnPasswordChange')
+                }
             }
 
             It 'ignores Verbose silently and warns about unknown keys, naming only the keys' {
@@ -362,6 +449,74 @@ Describe 'Get-Secret' {
             $Secret = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{SafeName = 'Windows' })
             $Secret | Should -BeOfType System.Management.Automation.PSCredential
             Should -Invoke -CommandName Get-AIMCredential -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $Safe -eq 'Windows' }
+        }
+
+        It 'writes a retrieval error and returns nothing when Get-AIMCredential writes a non-terminating error' {
+            Mock Get-AIMCredential -MockWith { Write-Error 'AIM soft failure' -ErrorAction $(if ($PesterBoundParameters.ContainsKey('ErrorAction')) { $PesterBoundParameters['ErrorAction'] } else { 'Continue' }) } -ModuleName $ExtensionModule.Name
+            Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters $VaultParams -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+            "$Err" | Should -BeLike '*Failed to retrieve*windowsAdmin01*AIM soft failure*'
+        }
+
+        Context 'ClientPath configuration' {
+            BeforeAll {
+                # Set-AIMConfiguration validates that ClientPath is an existing file, and its mock keeps that validation
+                $ClientPathFile = (New-Item -Path 'TestDrive:\AppPrompt.exe' -ItemType File -Force).FullName
+            }
+            BeforeEach {
+                $global:AIMClientPath = $null
+                Mock Get-AIMCredential -MockWith (New-ProviderMock AIM 'svc-aim' 'aim-pass') -ModuleName $ExtensionModule.Name
+                Mock Get-AIMConfiguration -MockWith { if ($global:AIMClientPath) { [PSCustomObject]@{ ClientPath = $global:AIMClientPath } } } -ModuleName $ExtensionModule.Name
+                Mock Set-AIMConfiguration -MockWith { $global:AIMClientPath = $ClientPath } -ModuleName $ExtensionModule.Name
+            }
+            AfterAll {
+                Remove-Variable -Name AIMClientPath -Scope Global -ErrorAction SilentlyContinue
+            }
+
+            It 'does not call Set-AIMConfiguration when ClientPath is not a vault parameter' {
+                $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters $VaultParams
+                Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            }
+
+            It 'does not call Set-AIMConfiguration when the configured ClientPath already matches' {
+                $global:AIMClientPath = $ClientPathFile
+                $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ ClientPath = $ClientPathFile })
+                Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                Should -Invoke -CommandName Get-AIMCredential -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            }
+
+            It 'calls Set-AIMConfiguration once when the configured ClientPath is <Case>' -TestCases @(
+                @{ Case = 'different'; Current = 'C:\Other\AppPrompt.exe' }, @{ Case = 'absent'; Current = $null }
+            ) {
+                $global:AIMClientPath = $Current
+                $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ ClientPath = $ClientPathFile })
+                Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $ClientPath -eq $ClientPathFile }
+            }
+
+            It 'calls Set-AIMConfiguration <Times> time(s) for a case-only ClientPath difference when Windows is <OnWindows>' -TestCases @(
+                @{ OnWindows = $false; Times = 1 }, @{ OnWindows = $true; Times = 0 }
+            ) {
+                Mock Test-IsWindowsPlatform -MockWith { $OnWindows } -ModuleName $ExtensionModule.Name
+                $global:AIMClientPath = $ClientPathFile.ToUpperInvariant()
+                $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ ClientPath = $ClientPathFile })
+                Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times $Times -Exactly
+            }
+
+            It 'configures the ClientPath only on the first of repeated reads' {
+                $Params = $VaultParams + @{ ClientPath = $ClientPathFile }
+                1..3 | ForEach-Object { $null = Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters $Params }
+                Should -Invoke -CommandName Set-AIMConfiguration -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+                Should -Invoke -CommandName Get-AIMCredential -ModuleName $ExtensionModule.Name -Times 3 -Exactly
+            }
+
+            It 'writes a distinct error and does not call Get-AIMCredential when Set-AIMConfiguration <Case>' -TestCases @(
+                @{ Case = 'throws'; Mock = { throw 'config denied' } }, @{ Case = 'writes an error'; Mock = { Write-Error 'config denied' -ErrorAction $(if ($PesterBoundParameters.ContainsKey('ErrorAction')) { $PesterBoundParameters['ErrorAction'] } else { 'Continue' }) } }
+            ) {
+                Mock Set-AIMConfiguration -MockWith $Mock -ModuleName $ExtensionModule.Name
+                Get-Secret -Name 'windowsAdmin01' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ ClientPath = $ClientPathFile }) -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty
+                "$Err" | Should -BeLike '*ClientPath*config denied*'
+                "$Err" | Should -Not -BeLike '*Failed to retrieve*'
+                Should -Invoke -CommandName Get-AIMCredential -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            }
         }
 
     }

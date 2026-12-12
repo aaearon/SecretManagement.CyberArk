@@ -30,6 +30,8 @@ All options are read from the `VaultParameters` given at registration. `Get-Secr
 
 Specify `CredentialProvider` as the `ConnectionType`, the `AppID` to authenticate as, and optionally a `ClientPath` to the Credential Provider executable (otherwise it will use the existing `ClientPath` previously set via `Set-AIMConfiguration`.)
 
+The vault calls `Set-AIMConfiguration` only when the requested `ClientPath` differs from CredentialRetriever's current configuration. `Set-AIMConfiguration` persists to `$HOME/AIMConfiguration.xml`. SecretManagement runs all extension vaults in one shared runspace, so vaults with different `ClientPath` values switch that shared configuration, and rewrite the file, each time you alternate between them. If setting it fails, the error 'Failed to configure the Credential Provider ClientPath' is written and nothing is retrieved.
+
 `SafeName` is optional: when set, every lookup on that vault is scoped to that safe (passed to `Get-AIMCredential` as `-Safe`). The secret name you request is passed to `Get-AIMCredential` as `-UserName` (not as the object name). Without `SafeName` the lookup is by that UserName only, so it must be unique across the safes `AppID` can see.
 
 ```powershell
@@ -52,6 +54,8 @@ Only these vault parameters are passed to `Get-CCPCredential`; any other key is 
 
 `ConnectionType` and `Verbose` are ignored silently (SecretManagement adds them); other unknown keys produce the warning. Switch parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`) are passed only when true; a false value is omitted, because `Get-CCPCredential` treats a bound `UseDefaultCredentials` as enabled.
 
+Boolean vault parameters (these switches, and `isUse` for REST) accept `$true`/`$false`, `1`/`0`, or the strings `'true'`/`'false'`/`'1'`/`'0'` (case-insensitive, surrounding spaces ignored). Any other value is rejected with an error naming the parameter, and the secret is not retrieved. `$null` is rejected for the switches above; for REST, a null `isUse` is treated as not set. False values are not passed on.
+
 `Credential` and `Certificate` objects cannot be used because they cannot be persisted; use `CertificateThumbPrint` for certificate authentication.
 
 ```powershell
@@ -68,7 +72,9 @@ Register-SecretVault -Name CyberArk -ModuleName SecretManagement.CyberArk -Vault
 
 ### REST API
 
-Specify `REST` as the `ConnectionType`. An existing `PASSession` (created with `New-PASSession`) is used; commands write the error 'Failed to get PASSession. Run New-PASSession again.' if there is no active session.
+Specify `REST` as the `ConnectionType`. REST operations require an active `PASSession` (`New-PASSession`) in the runspace the vault runs in; without one, commands write the error 'Failed to get PASSession. Run New-PASSession again.'
+
+> **Known limitation:** SecretManagement 1.1 runs extension vaults in a separate runspace, so a `PASSession` created with `New-PASSession` in your own session is not visible to the vault. REST operations through the public cmdlets (`Get-Secret`, `Set-Secret`, etc.) currently fail with the no-session error above.
 
 ```powershell
 $VaultParameters = @{
@@ -90,7 +96,7 @@ You use the typical `SecretManagement` commands such as `Get-Secret` and `Set-Se
 ### Get-Secret
 
 ```powershell
-Get-Secret -Name localAdmin01 -VaultName CyberArk
+Get-Secret -Name localAdmin01 -Vault CyberArk
 ```
 
 Pipeline input is not forwarded to the extension: SecretManagement's `Get-Secret` binds piped values to `-Name` (an object is converted to a string), and has no `-PASAccount` parameter. Pipe names only, for example `'localAdmin01' | Get-Secret -Vault CyberArk`.
@@ -115,7 +121,7 @@ Set-Secret -Vault CyberArk -Name localAdmin10 -Secret $Secret -Metadata @{
 
 One vault can therefore serve any safe/platform. To avoid repeating values, register defaults (`SafeName`, `PlatformId`, `address`, `userName`) in the `VaultParameters` and override per call with `-Metadata`.
 
-The value passed to `-Name` is used as the `name` property of the account in CyberArk. Omit `-Name` to have CyberArk generate the name.
+The value passed to `-Name` is used as the `name` property of the account in CyberArk.
 
 ### Remove-Secret
 
