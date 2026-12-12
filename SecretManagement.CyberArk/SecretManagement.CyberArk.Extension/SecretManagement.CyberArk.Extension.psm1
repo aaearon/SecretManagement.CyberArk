@@ -310,14 +310,14 @@ function Set-Secret {
 
             $PropertiesKey = 'platformAccountProperties'
             $PlatformProperties = $null
-            foreach ($K in @($Metadata.Keys)) {
+            foreach ($K in @($Metadata.psbase.Keys)) {
                 if ($K -ieq $PropertiesKey) {
                     $PlatformProperties = Get-PlatformAccountProperties -Value $Metadata[$K]
                     if ($null -eq $PlatformProperties) { return }
                 }
             }
 
-            $Unknown = @($Metadata.Keys | Where-Object { $_ -notin $Known -and $_ -ine $PropertiesKey })
+            $Unknown = @($Metadata.psbase.Keys | Where-Object { $_ -notin $Known -and $_ -ine $PropertiesKey })
             if ($Unknown) {
                 Write-Verbose "Ignoring unsupported Metadata keys: $($Unknown -join ', ')" -Verbose:($AdditionalParameters.Verbose -eq $true -or $VerbosePreference -eq 'Continue')
             }
@@ -369,7 +369,7 @@ function Set-Secret {
                         # Supplied platform account properties are updated first, so a rejected property leaves the secret
                         # unchanged. Then only the stored secret is updated (in the Vault, no CPM); other account properties
                         # (address, userName, ...) are left unchanged.
-                        if ($PlatformProperties.Count -gt 0) {
+                        if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) {
                             $Operations = @(Get-PlatformPropertyOperations -Properties $PlatformProperties -Account $results[0])
                             try {
                                 $null = Set-PASAccount -AccountID $results[0].id -operations $Operations
@@ -379,7 +379,7 @@ function Set-Secret {
                             }
                         }
                         $UpdateMessage = "Failed to update the secret of account '$Name'"
-                        if ($PlatformProperties.Count -gt 0) { $UpdateMessage += ' (its platform account properties were updated)' }
+                        if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) { $UpdateMessage += ' (its platform account properties were updated)' }
                         try {
                             $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
                         } catch {
@@ -397,7 +397,7 @@ function Set-Secret {
                 if ($Resolved.ContainsKey('userName')) { $AddPASAccountParameters.Add('userName', $Resolved.userName) }
                 if ($Resolved.ContainsKey('address')) { $AddPASAccountParameters.Add('address', $Resolved.address) }
                 if ($SecretValue) { $AddPASAccountParameters.Add('secret', $SecretValue) }
-                if ($PlatformProperties.Count -gt 0) { $AddPASAccountParameters.Add('platformAccountProperties', $PlatformProperties) }
+                if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) { $AddPASAccountParameters.Add('platformAccountProperties', $PlatformProperties) }
 
                 try {
                     $null = Add-PASAccount @AddPASAccountParameters
@@ -443,7 +443,7 @@ function Get-PlatformAccountProperties {
         return $null
     }
     $Properties = @{}
-    foreach ($Key in @($Value.Keys)) {
+    foreach ($Key in @($Value.psbase.Keys)) {
         $Item = $Value[$Key]
         if ($Item -isnot [string] -and $Item -isnot [int] -and $Item -isnot [long] -and $Item -isnot [bool]) {
             Write-Error "Set-Secret: platform account property '$Key' must be a string, int or bool value."
@@ -465,9 +465,9 @@ function Get-PlatformPropertyOperations {
     $Existing = @()
     if ($null -ne $Account.platformAccountProperties) {
         $Existing = @($Account.platformAccountProperties.psobject.Properties | ForEach-Object Name)
-        if ($Account.platformAccountProperties -is [System.Collections.IDictionary]) { $Existing = @($Account.platformAccountProperties.Keys) }
+        if ($Account.platformAccountProperties -is [System.Collections.IDictionary]) { $Existing = @($Account.platformAccountProperties.psbase.Keys) }
     }
-    foreach ($Key in $Properties.Keys) {
+    foreach ($Key in @($Properties.psbase.Keys)) {
         $Match = @($Existing | Where-Object { $_ -ieq $Key })
         if ($Match) {
             @{ op = 'replace'; path = "/platformAccountProperties/$($Match[0])"; value = $Properties[$Key] }
@@ -477,26 +477,64 @@ function Get-PlatformPropertyOperations {
     }
 }
 
+function ConvertFrom-JsonEscape {
+    # Decodes JSON string escapes (\uXXXX, \" \\ \/ \b \f \n \r \t); anything else is left as is.
+    param ([string] $Text)
+    $Text = [regex]::Replace($Text, '\\u([0-9a-fA-F]{4})', { param($M) [string][char][Convert]::ToInt32($M.Groups[1].Value, 16) })
+    [regex]::Replace($Text, '\\(["\\/bfnrt])', {
+            param($M)
+            switch -CaseSensitive ($M.Groups[1].Value) { 'b' { "`b" } 'f' { "`f" } 'n' { "`n" } 'r' { "`r" } 't' { "`t" } default { $_ } }
+        })
+}
+
 function Test-SecretExposure {
-    # True when $Text contains $Plain verbatim, in another case, URL-, HTML- or JSON-encoded, base64 (UTF-8 or UTF-16)
-    # or as any fragment of at least 6 characters (the whole value when shorter).
+    # True when the raw $Text could expose $Plain. $Text is inspected before any formatting, as is and in canonical
+    # forms: repeatedly (up to 4 rounds, chained) URL-decoded, HTML-decoded (named, numeric and hex entities) and
+    # JSON-unescaped, each also with all whitespace removed. Every form is searched, ignoring case, for every fragment
+    # of at least 6 characters (the whole value when shorter) of $Plain and of $Plain without whitespace, and for the
+    # whole value URL-, HTML-, JSON- or base64-encoded (UTF-8, UTF-16). Fails closed: any error means exposed.
     param ([string] $Text, [string] $Plain)
     if ([string]::IsNullOrEmpty($Text) -or [string]::IsNullOrEmpty($Plain)) { return $false }
-    $Forms = @(
-        $Plain
-        [uri]::EscapeDataString($Plain)
-        [System.Net.WebUtility]::UrlEncode($Plain)
-        [System.Net.WebUtility]::HtmlEncode($Plain)
-        (ConvertTo-Json $Plain -Compress).Trim('"')
-        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Plain))
-        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Plain))
-    )
-    foreach ($Form in $Forms) {
-        if ($Text.IndexOf($Form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-    }
-    $Window = [math]::Min($Plain.Length, 6)
-    for ($i = 0; $i -le $Plain.Length - $Window; $i++) {
-        if ($Text.IndexOf($Plain.Substring($i, $Window), [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    try {
+        $Forms = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $null = $Forms.Add($Text)
+        $Pending = @($Text)
+        for ($Round = 0; $Round -lt 4 -and $Pending.Count -gt 0; $Round++) {
+            $Next = @()
+            foreach ($Form in $Pending) {
+                $Decoded = @(
+                    [uri]::UnescapeDataString($Form)
+                    [System.Net.WebUtility]::UrlDecode($Form)
+                    [System.Net.WebUtility]::HtmlDecode($Form)
+                    (ConvertFrom-JsonEscape -Text $Form)
+                )
+                foreach ($D in $Decoded) { if ($Forms.Add("$D")) { $Next += "$D" } }
+            }
+            $Pending = $Next
+        }
+        $Haystacks = @($Forms) + @($Forms | ForEach-Object { $_ -replace '\s+', '' })
+
+        $Whole = @(
+            [uri]::EscapeDataString($Plain)
+            [System.Net.WebUtility]::UrlEncode($Plain)
+            [System.Net.WebUtility]::HtmlEncode($Plain)
+            (ConvertTo-Json $Plain -Compress).Trim('"')
+            [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Plain))
+            [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Plain))
+        )
+        $Fragments = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($Needle in @($Plain, ($Plain -replace '\s+', ''))) {
+            if ([string]::IsNullOrEmpty($Needle)) { continue }
+            $Window = [math]::Min($Needle.Length, 6)
+            for ($i = 0; $i -le $Needle.Length - $Window; $i++) { $null = $Fragments.Add($Needle.Substring($i, $Window)) }
+        }
+        foreach ($Haystack in $Haystacks) {
+            foreach ($Needle in @($Whole) + @($Fragments)) {
+                if ($Haystack.IndexOf($Needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+            }
+        }
+    } catch {
+        return $true
     }
     return $false
 }
@@ -509,8 +547,10 @@ function Get-RestErrorDetail {
     param ($ErrorRecord, [securestring] $Secret)
     $Plain = $null
     if ($null -ne $Secret -and $Secret.Length -gt 0) { $Plain = [System.Net.NetworkCredential]::new('', $Secret).Password }
-    $Text = ("$($ErrorRecord.Exception.Message)" -replace '^\s*\[\d{3}\]\s*', '' -replace '\s+', ' ').Trim()
-    if ($Plain -and (Test-SecretExposure -Text $Text -Plain $Plain)) {
+    # The raw message is inspected before any formatting, so normalisation cannot hide the secret
+    $Raw = "$($ErrorRecord.Exception.Message)"
+    $Text = ($Raw -replace '^\s*\[\d{3}\]\s*', '' -replace '\s+', ' ').Trim()
+    if ($Plain -and (Test-SecretExposure -Text $Raw -Plain $Plain)) {
         $Text = '(error message withheld)'
     } elseif ($Text.Length -gt 500) {
         $Text = $Text.Substring(0, 500) + '...'
@@ -568,7 +608,7 @@ function ConvertTo-VaultBoolean {
 function Get-CaseInsensitiveValue {
     # Returns the first non-empty value whose key equals $Key ignoring case, else $null.
     param ([hashtable] $Table, [string] $Key)
-    foreach ($K in $Table.Keys) {
+    foreach ($K in @($Table.psbase.Keys)) {
         if ($K -ieq $Key -and -not [string]::IsNullOrEmpty("$($Table[$K])")) { return $Table[$K] }
     }
     return $null
