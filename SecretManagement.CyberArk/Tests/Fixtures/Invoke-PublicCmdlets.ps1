@@ -49,6 +49,10 @@ $Out.SetWithoutSafe = "$E2"
 
 [PSCustomObject]@{ Id = '5'; name = 'acct' } | & "$SM\Get-Secret" -Vault 'Echo.PublicTest' | Out-Null
 $Out.PublicGetSecretHasPASAccount = (Get-Command "$SM\Get-Secret").Parameters.ContainsKey('PASAccount')
+# Does public Set-Secret pass a nested hashtable (with int/bool values) in -Metadata through to the extension?
+$Nested = @{ SafeName = 'S'; platformAccountProperties = @{ URL = 'GitHub'; Port = 22; Enabled = $true } }
+& "$SM\Set-Secret" -Vault 'Echo.PublicTest' -Name nested -Secret $Secret -Metadata $Nested -ErrorAction SilentlyContinue -ErrorVariable E8
+$Out.SetNestedMetadataError = "$E8"
 $Out.Echo = @(Get-Content -LiteralPath $env:ECHOVAULT_LOG | ConvertFrom-Json)
 
 # REST authentication through public Unlock-SecretVault; the stand-in psPAS rejects the password 'bad'

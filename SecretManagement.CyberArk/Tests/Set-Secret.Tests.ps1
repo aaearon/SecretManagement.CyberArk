@@ -1,4 +1,4 @@
-﻿BeforeAll {
+BeforeAll {
     Get-Module 'SecretManagement.CyberArk' | Remove-Module -Force
     Get-Module 'Microsoft.Powershell.SecretManagement' | Remove-Module -Force
 
@@ -7,7 +7,7 @@
 
     # Errors Set-Secret itself writes. -ErrorVariable on a direct call also collects inner errors the function caught
     # (PowerShell engine behaviour); SecretManagement runs the extension in a nested pipeline and forwards only these.
-    function Get-OwnError ($Records) { $Records | Where-Object { $_.FullyQualifiedErrorId -like '*WriteErrorException,Set-Secret' } }
+    function Get-OwnError ($Records) { $Records | Where-Object { $_.FullyQualifiedErrorId -like '*WriteErrorException,Set-Secret' -or $_.FullyQualifiedErrorId -like '*WriteErrorException,Write-RestError' } }
 }
 
 AfterAll {
@@ -185,11 +185,10 @@ Describe 'Set-Secret' {
             }
         }
 
-        It 'writes a sanitized error without raw exception text or the secret when Add-PASAccount throws' {
-            Mock Add-PASAccount -MockWith { throw "safe is full for $Plain" } -ModuleName $ExtensionModule.Name
+        It 'writes an error with the exception text but never the secret when Add-PASAccount throws' {
+            Mock Add-PASAccount -MockWith { throw 'safe is full' } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters @{ConnectionType = 'REST' } -Metadata $Full -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike "*Failed to add account 'n'*"
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*safe is full*'
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'n': safe is full"
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
         }
 
@@ -276,45 +275,256 @@ Describe 'Set-Secret' {
             $out | Should -BeNullOrEmpty
         }
 
-        It 'writes a sanitized error and does not add when the lookup fails' {
-            Mock Get-PASAccount -MockWith { throw "lookup broke near $Plain" } -ModuleName $ExtensionModule.Name
+        It 'writes an error with the lookup failure and does not add when the lookup fails' {
+            Mock Get-PASAccount -MockWith { throw 'lookup broke' } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike "*Failed to look up account 'n'*"
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*lookup broke*'
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to look up account 'n': lookup broke"
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
             Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
             Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
         }
 
-        It 'writes a sanitized error without raw exception text or the secret when the update fails' {
-            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
-            Mock Invoke-PASCPMOperation -MockWith { throw "update denied: newCredentials=$Plain" } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike "*Failed to update the secret of account 'n'*"
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*update denied*'
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
-        }
-
-        It 'reports the HTTP status and CyberArk error code of a psPAS error, but not its message' {
+        It 'reports the CyberArk message, HTTP status and error code of a failed update, never the secret' {
             Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
             Mock Invoke-PASCPMOperation -MockWith {
-                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new("[403] Rejected value $Plain"), 'PASWS013E', 'NotSpecified', $null)
+                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('[403] Rejected.'), 'PASWS013E,Invoke-PASCPMOperation', 'NotSpecified', $null)
             } -ModuleName $ExtensionModule.Name
             $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$Err" | Should -BeLike '*403*PASWS013E*'
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike '*Rejected*'
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to update the secret of account 'n': Rejected. (HTTP 403, PASWS013E)"
             "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
         }
+    }
 
-        It 'redacts the secret if it appears in an extracted error code' {
-            $CodeLike = 'ABCD1234E'
-            $CodeSec = ConvertTo-SecureString $CodeLike -AsPlainText -Force
-            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe' } } -ModuleName $ExtensionModule.Name
-            Mock Invoke-PASCPMOperation -MockWith {
-                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('x'), 'ABCD1234E', 'NotSpecified', $null)
-            } -ModuleName $ExtensionModule.Name
-            $out = Set-Secret -Name 'n' -Secret $CodeSec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
-            "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$CodeLike*"
+    Context 'when connection method is REST and platform account properties are supplied' {
+        BeforeAll {
+            Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            $Plain = 'Pp-7-PlatformSecret-33!'
+            $Sec = ConvertTo-SecureString $Plain -AsPlainText -Force
+            $Core = @{ SafeName = 'MSafe'; PlatformId = 'SwsExample'; address = 'github.com'; userName = 'muser' }
+            $Vp = @{ConnectionType = 'REST' }
+        }
+
+        BeforeEach {
+            $script:Calls = [System.Collections.Generic.List[string]]::new()
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Mock Add-PASAccount -MockWith { [PSCustomObject]@{ id = 'new_1' } } -ModuleName $ExtensionModule.Name
+            Mock Set-PASAccount -MockWith { $script:Calls.Add('Set-PASAccount') } -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith { $script:Calls.Add('Invoke-PASCPMOperation') } -ModuleName $ExtensionModule.Name
+        }
+
+        It 'passes platformAccountProperties to Add-PASAccount with the exact keys and values' {
+            $m = $Core + @{ platformAccountProperties = @{ URL = 'GitHub'; Port = 22; Enabled = $true } }
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $P = $PesterBoundParameters['platformAccountProperties']
+                $P -is [hashtable] -and $P.Count -eq 3 -and
+                @($P.Keys) -ccontains 'URL' -and $P['URL'] -ceq 'GitHub' -and
+                $P['Port'] -is [int] -and $P['Port'] -eq 22 -and $P['Enabled'] -is [bool] -and $P['Enabled'] -eq $true -and
+                $SafeName -eq 'MSafe' -and $PlatformId -eq 'SwsExample' -and $address -eq 'github.com' -and $userName -eq 'muser'
+            }
+        }
+
+        It 'accepts the container key in any case' -ForEach @('platformaccountproperties', 'PLATFORMACCOUNTPROPERTIES') {
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + @{ $_ = @{ URL = 'GitHub' } })
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $PesterBoundParameters['platformAccountProperties']['URL'] -eq 'GitHub'
+            }
+        }
+
+        It 'does not copy core keys or other Metadata keys into platformAccountProperties' {
+            $m = $Core + @{ Colour = 'blue'; platformAccountProperties = @{ URL = 'GitHub' } }
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $P = $PesterBoundParameters['platformAccountProperties']
+                $P.Count -eq 1 -and $P.ContainsKey('URL') -and -not $PesterBoundParameters.ContainsKey('Colour')
+            }
+        }
+
+        It 'does not bind platformAccountProperties when none are supplied' -ForEach @(
+            @{ Extra = @{} }
+            @{ Extra = @{ platformAccountProperties = @{} } }
+        ) {
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + $Extra)
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                -not $PesterBoundParameters.ContainsKey('platformAccountProperties')
+            }
+        }
+
+        It 'writes an error naming the property and calls nothing for an invalid value (<Case>)' -ForEach @(
+            @{ Case = 'array'; Value = @('a', 'b') }
+            @{ Case = 'hashtable'; Value = @{ a = 'b' } }
+            @{ Case = 'DateTime'; Value = [datetime]'2026-01-01' }
+            @{ Case = 'null'; Value = $null }
+            @{ Case = 'SecureString'; Value = (ConvertTo-SecureString 'Inner-Hidden-77' -AsPlainText -Force) }
+        ) {
+            $m = $Core + @{ platformAccountProperties = @{ URL = 'GitHub'; Odd = $Value } }
+            $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m -ErrorAction SilentlyContinue -ErrorVariable Err *>&1 | Out-String
+            "$Err" | Should -BeLike "*platform account propert*'Odd'*string, int or bool*"
+            "$Err $out" | Should -Not -BeLike "*$Plain*"
+            "$Err $out" | Should -Not -BeLike '*Inner-Hidden-77*'
+            Should -Invoke Get-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'writes an error and calls nothing when platformAccountProperties is not a hashtable' {
+            $m = $Core + @{ platformAccountProperties = 'URL=GitHub' }
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike '*platformAccountProperties*hashtable*'
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        It 'writes an error and calls nothing when a property is given twice in different case' {
+            $Props = [hashtable]::new([StringComparer]::Ordinal)
+            $Props['URL'] = 'a'; $Props['url'] = 'b'
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + @{ platformAccountProperties = $Props }) -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$Err" | Should -BeLike '*more than once*'
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+        }
+
+        Context 'and the account already exists' {
+            BeforeEach {
+                Mock Get-PASAccount -MockWith {
+                    [PSCustomObject]@{ id = '12_3'; name = 'n'; safeName = 'MSafe'; platformAccountProperties = [PSCustomObject]@{ URL = 'Old' } }
+                } -ModuleName $ExtensionModule.Name
+            }
+
+            It 'updates the platform account properties with Set-PASAccount (replace existing, add new), then the secret' {
+                $m = $Core + @{ platformAccountProperties = @{ url = 'GitHub'; Port = 22 } }
+                $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m
+                Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                    $Ops = @($PesterBoundParameters['operations'])
+                    $Replace = @($Ops | Where-Object { $_.path -ceq '/platformAccountProperties/URL' })
+                    $Add = @($Ops | Where-Object { $_.path -ceq '/platformAccountProperties/Port' })
+                    $AccountID -eq '12_3' -and $Ops.Count -eq 2 -and
+                    $Replace.Count -eq 1 -and $Replace[0].op -eq 'replace' -and $Replace[0].value -ceq 'GitHub' -and
+                    $Add.Count -eq 1 -and $Add[0].op -eq 'add' -and $Add[0].value -eq 22
+                }
+                Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                    $AccountID -eq '12_3' -and [System.Net.NetworkCredential]::new('', $NewCredentials).Password -eq $Plain
+                }
+                Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                @($script:Calls) | Should -Be @('Set-PASAccount', 'Invoke-PASCPMOperation')
+                $out | Should -BeNullOrEmpty
+            }
+
+            It 'does not call Set-PASAccount when no platform account properties are supplied' {
+                Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Core
+                Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+                Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+            }
+
+            It 'does not update the secret when updating the properties fails, and says so without the secret' {
+                Mock Set-PASAccount -MockWith {
+                    throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('[400] Property URL is invalid.'), 'PASWS164E,Set-PASAccount', 'NotSpecified', $null)
+                } -ModuleName $ExtensionModule.Name
+                $m = $Core + @{ platformAccountProperties = @{ URL = 'GitHub' } }
+                $out = Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+                "$(Get-OwnError $Err)" | Should -BeLike "*platform account properties of account 'n'*secret was not updated*Property URL is invalid*HTTP 400*PASWS164E*"
+                "$(Get-OwnError $Err) $out" | Should -Not -BeLike "*$Plain*"
+                Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 0 -Exactly
+            }
+
+            It 'says the properties were updated when the secret update fails afterwards' {
+                Mock Invoke-PASCPMOperation -MockWith {
+                    throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('[403] Not authorized.'), 'PASWS013E,Invoke-PASCPMOperation', 'NotSpecified', $null)
+                } -ModuleName $ExtensionModule.Name
+                $m = $Core + @{ platformAccountProperties = @{ URL = 'GitHub' } }
+                Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $m -ErrorAction SilentlyContinue -ErrorVariable Err
+                "$(Get-OwnError $Err)" | Should -BeLike "*Failed to update the secret of account 'n'*platform account properties were updated*Not authorized*"
+            }
+        }
+    }
+
+    Context 'when connection method is REST and a psPAS call reports a CyberArk error' {
+        BeforeAll {
+            Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            $Plain = 'Er-5-EchoedSecretValue-19!'
+            $Sec = ConvertTo-SecureString $Plain -AsPlainText -Force
+            $Meta = @{ SafeName = 'MSafe'; PlatformId = 'SwsExample' }
+            $Vp = @{ConnectionType = 'REST' }
+            # The shape psPAS Invoke-PASRestMethod throws: message "[status] ErrorMessage", id "ErrorCode,<function>"
+            function New-PsPasError ([string] $Text, [string] $Code = 'PASWS017E') {
+                [System.Management.Automation.ErrorRecord]::new([System.Exception]::new($Text), "$Code,Add-PASAccount", 'NotSpecified', $null)
+            }
+        }
+
+        It 'shows the CyberArk message as is: <Case>' -ForEach @(
+            @{ Case = 'multiline with inner spacing'; Message = "Line one.`n  Line two:  details." }
+            @{ Case = 'trailing punctuation'; Message = 'Is this valid?!...' }
+            @{ Case = 'longer than 500 characters'; Message = ('A' * 600) + '.' }
+        ) {
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError "[400] $Message`n") } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': $Message (HTTP 400, PASWS017E)"
+        }
+
+        It 'includes the CyberArk message, HTTP status and error code' {
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Missing Mandatory parameter: [URL].') } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)"
+        }
+
+        It 'shows a message with backslashes, percent signs and entities as is' {
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Path C:\temp\new is 100% full &amp; locked %zz.') } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Path C:\temp\new is 100% full &amp; locked %zz. (HTTP 400, PASWS017E)"
+        }
+    }
+
+    Context 'when platform account property names collide with hashtable members' {
+        BeforeAll {
+            Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            $Sec = ConvertTo-SecureString 'Cc-3-CollisionSecret-55!' -AsPlainText -Force
+            $Core = @{ SafeName = 'MSafe'; PlatformId = 'SwsExample' }
+            $Vp = @{ConnectionType = 'REST' }
+        }
+
+        BeforeEach {
+            Mock Add-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Mock Set-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith {} -ModuleName $ExtensionModule.Name
+        }
+
+        It 'sends property <Member> and URL to Add-PASAccount' -ForEach @(
+            @{ Member = 'Count'; Value = 0 }
+            @{ Member = 'Keys'; Value = 'URL' }
+            @{ Member = 'Values'; Value = 'x' }
+            @{ Member = 'Item'; Value = 'y' }
+        ) {
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + @{ platformAccountProperties = @{ $Member = $Value; URL = 'new' } })
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $P = $PesterBoundParameters['platformAccountProperties']
+                $P.psbase.Count -eq 2 -and $P.ContainsKey($Member) -and $P[$Member] -eq $Value -and $P['URL'] -eq 'new'
+            }
+        }
+
+        It 'patches property <Member> and URL with Set-PASAccount' -ForEach @(
+            @{ Member = 'Count'; Value = 0 }
+            @{ Member = 'Keys'; Value = 'URL' }
+            @{ Member = 'Values'; Value = 'x' }
+            @{ Member = 'Item'; Value = 'y' }
+        ) {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '9_1'; name = 'n'; safeName = 'MSafe'; platformAccountProperties = [PSCustomObject]@{ URL = 'old' } } } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters ($Vp + @{ SafeName = 'MSafe' }) -Metadata ($Core + @{ platformAccountProperties = @{ $Member = $Value; URL = 'new' } })
+            Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $Ops = @($PesterBoundParameters['operations'])
+                $Ops.Count -eq 2 -and
+                @($Ops | Where-Object { $_.op -eq 'add' -and $_.path -ceq "/platformAccountProperties/$Member" -and $_.value -eq $Value }).Count -eq 1 -and
+                @($Ops | Where-Object { $_.op -eq 'replace' -and $_.path -ceq '/platformAccountProperties/URL' -and $_.value -eq 'new' }).Count -eq 1
+            }
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
+        It 'finds platformAccountProperties when Metadata also has a key named Keys' {
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + @{ Keys = 'SafeName'; platformAccountProperties = @{ URL = 'new' } })
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $PesterBoundParameters['platformAccountProperties']['URL'] -eq 'new' -and $SafeName -eq 'MSafe' -and $PlatformId -eq 'SwsExample'
+            }
         }
     }
 

@@ -73,6 +73,17 @@ Describe 'Public SecretManagement cmdlets' {
         $Result.SetWithoutSafe | Should -BeLike '*missing: SafeName*'
     }
 
+    It 'passes a nested platformAccountProperties hashtable in -Metadata from public Set-Secret to the extension' {
+        Assert-Isolated
+        $Result.SetNestedMetadataError | Should -BeNullOrEmpty
+        $Record = $Result.Echo | Where-Object { $_.Function -eq 'Set-Secret' -and $_.Name -eq 'nested' } | Select-Object -Last 1
+        $Record | Should -Not -BeNullOrEmpty
+        $Record.Metadata.platformAccountProperties.Type | Should -Be 'Hashtable'
+        $Record.Metadata.platformAccountProperties.Value.URL | Should -Be 'GitHub'
+        $Record.Metadata.platformAccountProperties.Value.Port | Should -Be 22
+        $Record.Metadata.platformAccountProperties.Value.Enabled | Should -BeTrue
+    }
+
     It 'binds a piped object to -Name only; the extension PASAccount parameter is not reachable through public Get-Secret' {
         Assert-Isolated
         $Result.PublicGetSecretHasPASAccount | Should -BeFalse

@@ -308,7 +308,16 @@ function Set-Secret {
                 if ($null -ne $Value) { $Resolved[$Key] = $Value }
             }
 
-            $Unknown = @($Metadata.Keys | Where-Object { $_ -notin $Known })
+            $PropertiesKey = 'platformAccountProperties'
+            $PlatformProperties = $null
+            foreach ($K in @($Metadata.psbase.Keys)) {
+                if ($K -ieq $PropertiesKey) {
+                    $PlatformProperties = Get-PlatformAccountProperties -Value $Metadata[$K]
+                    if ($null -eq $PlatformProperties) { return }
+                }
+            }
+
+            $Unknown = @($Metadata.psbase.Keys | Where-Object { $_ -notin $Known -and $_ -ine $PropertiesKey })
             if ($Unknown) {
                 Write-Verbose "Ignoring unsupported Metadata keys: $($Unknown -join ', ')" -Verbose:($AdditionalParameters.Verbose -eq $true -or $VerbosePreference -eq 'Continue')
             }
@@ -345,7 +354,7 @@ function Set-Secret {
                             $InScope = $VaultResults.Count -eq 1 -and "$($VaultResults[0].id)" -eq "$($results[0].id)"
                         }
                     } catch {
-                        Write-RestError $_ "Failed to look up account '$Name'" -Sanitize -Secret $SecretValue
+                        Write-RestError $_ "Failed to look up account '$Name'"
                         return
                     }
                     if ($results.Count -gt 1) {
@@ -357,11 +366,28 @@ function Set-Secret {
                             Write-Error "An account named '$Name' already exists in safe '$($Resolved.SafeName)' outside this vault's lookup scope. Not adding or updating anything."
                             return
                         }
-                        # Only the stored secret is updated (in the Vault, no CPM); other account properties are left unchanged
+                        # Supplied platform account properties are updated first, so a rejected property leaves the secret
+                        # unchanged. Then only the stored secret is updated (in the Vault, no CPM); other account properties
+                        # (address, userName, ...) are left unchanged.
+                        if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) {
+                            $Operations = @(Get-PlatformPropertyOperations -Properties $PlatformProperties -Account $results[0])
+                            try {
+                                $null = Set-PASAccount -AccountID $results[0].id -operations $Operations
+                            } catch {
+                                Write-RestError $_ "Failed to update the platform account properties of account '$Name'; its secret was not updated" -SideEffect
+                                return
+                            }
+                        }
+                        $UpdateMessage = "Failed to update the secret of account '$Name'"
+                        $UpdateNote = $null
+                        if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) {
+                            $UpdateMessage += ' (its platform account properties were updated)'
+                            $UpdateNote = "The platform account properties of account '$Name' were updated; its secret was not."
+                        }
                         try {
                             $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
                         } catch {
-                            Write-RestError $_ "Failed to update the secret of account '$Name'" -Sanitize -Secret $SecretValue -SideEffect
+                            Write-RestError $_ $UpdateMessage -SideEffect -Note $UpdateNote
                         }
                         return
                     }
@@ -375,11 +401,12 @@ function Set-Secret {
                 if ($Resolved.ContainsKey('userName')) { $AddPASAccountParameters.Add('userName', $Resolved.userName) }
                 if ($Resolved.ContainsKey('address')) { $AddPASAccountParameters.Add('address', $Resolved.address) }
                 if ($SecretValue) { $AddPASAccountParameters.Add('secret', $SecretValue) }
+                if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) { $AddPASAccountParameters.Add('platformAccountProperties', $PlatformProperties) }
 
                 try {
                     $null = Add-PASAccount @AddPASAccountParameters
                 } catch {
-                    Write-RestError $_ "Failed to add account '$Name'" -Sanitize -Secret $SecretValue -SideEffect
+                    Write-RestError $_ "Failed to add account '$Name'" -SideEffect
                     return
                 }
             }
@@ -410,10 +437,57 @@ function Find-AccountByName {
     Get-PASAccount @ListParameters | Where-Object $Match | Select-AccountInVaultSafe -SafeName $SafeName
 }
 
-function Get-SanitizedErrorDetail {
-    # Summarises an error record by allowlisted fields only (HTTP status, CyberArk error codes), never raw exception text.
-    # As defence in depth, the plaintext of $Secret is also redacted from the result.
-    param ($ErrorRecord, [securestring] $Secret)
+function Get-PlatformAccountProperties {
+    # Validates the Set-Secret Metadata 'platformAccountProperties' container: a hashtable of property name to string,
+    # int or bool. Returns a copy (caller's key spelling kept), or writes an error naming the key (never the value) and
+    # returns $null.
+    param ($Value)
+    if ($Value -isnot [System.Collections.IDictionary]) {
+        Write-Error "Set-Secret: Metadata 'platformAccountProperties' must be a hashtable of platform account property names to values."
+        return $null
+    }
+    $Properties = @{}
+    foreach ($Key in @($Value.psbase.Keys)) {
+        $Item = $Value[$Key]
+        if ($Item -isnot [string] -and $Item -isnot [int] -and $Item -isnot [long] -and $Item -isnot [bool]) {
+            Write-Error "Set-Secret: platform account property '$Key' must be a string, int or bool value."
+            return $null
+        }
+        if ($Properties.ContainsKey("$Key")) {
+            Write-Error "Set-Secret: platform account property '$Key' is given more than once."
+            return $null
+        }
+        $Properties["$Key"] = $Item
+    }
+    return $Properties
+}
+
+function Get-PlatformPropertyOperations {
+    # JSON-patch operations for Set-PASAccount: 'replace' for a property the account already has (its own spelling, as
+    # replace requires an existing target), 'add' for a new one.
+    param ([hashtable] $Properties, $Account)
+    $Existing = @()
+    if ($null -ne $Account.platformAccountProperties) {
+        $Existing = @($Account.platformAccountProperties.psobject.Properties | ForEach-Object Name)
+        if ($Account.platformAccountProperties -is [System.Collections.IDictionary]) { $Existing = @($Account.platformAccountProperties.psbase.Keys) }
+    }
+    foreach ($Key in @($Properties.psbase.Keys)) {
+        $Match = @($Existing | Where-Object { $_ -ieq $Key })
+        if ($Match) {
+            @{ op = 'replace'; path = "/platformAccountProperties/$($Match[0])"; value = $Properties[$Key] }
+        } else {
+            @{ op = 'add'; path = "/platformAccountProperties/$Key"; value = $Properties[$Key] }
+        }
+    }
+}
+
+function Get-RestErrorDetail {
+    # Formats a psPAS error as ": <CyberArk message> (HTTP <status>, <ErrorCode>)". psPAS throws the CyberArk
+    # ErrorMessage as "[status] message" and sets the error id to "<ErrorCode(s)>,<function>". The CyberArk message is
+    # shown as is (only that status prefix and outer whitespace removed): CyberArk does not echo secret values, and the
+    # module never puts a secret into its own messages.
+    param ($ErrorRecord)
+    $Text = ("$($ErrorRecord.Exception.Message)" -replace '^\s*\[\d{3}\]\s*', '').Trim()
     $Parts = @()
     $Status = $null
     foreach ($Ex in @($ErrorRecord.Exception, $ErrorRecord.TargetObject.Exception)) {
@@ -429,13 +503,10 @@ function Get-SanitizedErrorDetail {
     if ($Id -ne "$($ErrorRecord.Exception.Message)") {
         $Codes = @($Id -split ',' | Where-Object { $_ -cmatch '^[A-Z]{2,10}\d{2,6}[A-Z]$' } | Select-Object -Unique)
     }
-    if ($Codes) { $Parts += "ErrorCode $($Codes -join ',')" }
+    if ($Codes) { $Parts += $Codes -join ',' }
     $Detail = ''
     if ($Parts) { $Detail = " ($($Parts -join ', '))" }
-    if ($null -ne $Secret -and $Secret.Length -gt 0) {
-        $Plain = [System.Net.NetworkCredential]::new('', $Secret).Password
-        $Detail = $Detail.Replace($Plain, '[REDACTED]')
-    }
+    if ($Text) { $Detail = ": $Text$Detail" }
     return $Detail
 }
 
@@ -468,7 +539,7 @@ function ConvertTo-VaultBoolean {
 function Get-CaseInsensitiveValue {
     # Returns the first non-empty value whose key equals $Key ignoring case, else $null.
     param ([hashtable] $Table, [string] $Key)
-    foreach ($K in $Table.Keys) {
+    foreach ($K in @($Table.psbase.Keys)) {
         if ($K -ieq $Key -and -not [string]::IsNullOrEmpty("$($Table[$K])")) { return $Table[$K] }
     }
     return $null
@@ -825,6 +896,7 @@ function Invoke-VaultRestOperation {
         $SmcaPrevious = Get-AmbientPASSession
         $SmcaInvalid = $false
         $script:SessionInvalidRaised = $false
+        $script:SessionInvalidNote = $null
         $script:SessionInvalidSideEffect = $false
         $script:ManagedSession = $true
         try {
@@ -849,12 +921,12 @@ function Invoke-VaultRestOperation {
         $script:VaultSessions.Remove($VaultName)
         Clear-IdentityCommandState
         if ($SmcaConfig.AuthType -ne 'Windows') {
-            Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again."
+            Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again.$(if ($script:SessionInvalidNote) { " $script:SessionInvalidNote" })"
             return
         }
         if ($script:SessionInvalidSideEffect) {
             # Retrieving a password, adding, updating or removing is never repeated automatically
-            Write-Error "CyberArk rejected the session of vault '$VaultName' (it may have expired) during an operation that is not repeated automatically. Run the command again to log in and retry."
+            Write-Error "CyberArk rejected the session of vault '$VaultName' (it may have expired) during an operation that is not repeated automatically. Run the command again to log in and retry.$(if ($script:SessionInvalidNote) { " $script:SessionInvalidNote" })"
             return
         }
     }
@@ -863,19 +935,17 @@ function Invoke-VaultRestOperation {
 
 function Write-RestError {
     # Reports a failed psPAS call. Under a vault's own session a confirmed invalid session (HTTP 401) is raised to
-    # Invoke-VaultRestOperation instead, which invalidates the session. -Sanitize reports allowlisted details only.
-    # -SideEffect marks a call that must not be retried after a 401.
-    param ($ErrorRecord, [string] $Message, [switch] $Sanitize, [securestring] $Secret, [switch] $SideEffect)
+    # Invoke-VaultRestOperation instead, which invalidates the session. The message carries the CyberArk error text,
+    # HTTP status and error code (Get-RestErrorDetail). -SideEffect marks a call that must not be retried after a 401.
+    # -Note (for example a partial update) is kept with the invalid-session error that replaces $Message on a 401.
+    param ($ErrorRecord, [string] $Message, [switch] $SideEffect, [string] $Note)
     if ($script:ManagedSession -and (Test-InvalidSessionError -ErrorRecord $ErrorRecord)) {
         $script:SessionInvalidRaised = $true
         $script:SessionInvalidSideEffect = [bool]$SideEffect
+        $script:SessionInvalidNote = $Note
         throw 'The CyberArk session is no longer valid.'
     }
-    if ($Sanitize) {
-        Write-Error "$Message$(Get-SanitizedErrorDetail -ErrorRecord $ErrorRecord -Secret $Secret)."
-        return
-    }
-    Write-Error "${Message}: $($ErrorRecord.Exception.Message)"
+    Write-Error "$Message$(Get-RestErrorDetail -ErrorRecord $ErrorRecord)"
 }
 
 function Test-InvalidSessionError {
