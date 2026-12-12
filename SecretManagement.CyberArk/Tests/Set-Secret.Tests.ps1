@@ -496,6 +496,84 @@ Describe 'Set-Secret' {
             $Own | Should -Not -BeLike '*is invalid*'
             "$Own $out" | Should -Not -BeLike "*$($Plain.Substring(0, 8))*"
         }
+
+        It 'withholds a message that echoes the secret <Case>' -ForEach @(
+            @{ Case = 'as a URL-encoded fragment'; Secret = '!@#$%^&*()'; Text = '[400] Value %21%40%23%24%25%5E is invalid' }
+            @{ Case = 'as a double URL-encoded fragment'; Secret = '!@#$%^&*()'; Text = '[400] Value %2521%2540%2523%2524%2525%255E is invalid' }
+            @{ Case = 'as numeric HTML entities'; Secret = 'A&B<C"D'; Text = '[400] Value &#65;&#38;&#66;&#60;&#67;&#34;&#68; is invalid' }
+            @{ Case = 'as hex HTML entities'; Secret = 'A&B<C"D'; Text = '[400] Value &#x41;&#x26;&#x42;&#x3c;&#x43;&#x22;&#x44; is invalid' }
+            @{ Case = 'as JSON \u escapes'; Secret = 'A&B<C"D'; Text = '[400] Value \u0041\u0026\u0042\u003c\u0043\u0022\u0044 is invalid' }
+            @{ Case = 'with repeated whitespace'; Secret = 'ab  cd  ef'; Text = '[400] Value ab  cd  ef is invalid' }
+            @{ Case = 'with whitespace collapsed'; Secret = 'ab  cd  ef'; Text = '[400] Value ab cd ef is invalid' }
+        ) {
+            $S = ConvertTo-SecureString $Secret -AsPlainText -Force
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'x' -Secret $S -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            $Own = "$(Get-OwnError $Err)"
+            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
+            $Own | Should -Not -BeLike '*is invalid*'
+            "$Own $out" | Should -Not -BeLike '*ab cd ef*'
+        }
+
+        It 'still shows a message with backslashes, percent signs and entities that does not contain the secret' {
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Path C:\temp\new is 100% full &amp; locked %zz.') } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Path C:\temp\new is 100% full &amp; locked %zz. (HTTP 400, PASWS017E)"
+        }
+    }
+
+    Context 'when platform account property names collide with hashtable members' {
+        BeforeAll {
+            Mock Get-PASSession -MockWith { [PSCustomObject]@{ BaseURI = 'https://pvwa' } } -ModuleName $ExtensionModule.Name
+            $Sec = ConvertTo-SecureString 'Cc-3-CollisionSecret-55!' -AsPlainText -Force
+            $Core = @{ SafeName = 'MSafe'; PlatformId = 'SwsExample' }
+            $Vp = @{ConnectionType = 'REST' }
+        }
+
+        BeforeEach {
+            Mock Add-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Mock Set-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Mock Invoke-PASCPMOperation -MockWith {} -ModuleName $ExtensionModule.Name
+        }
+
+        It 'sends property <Member> and URL to Add-PASAccount' -ForEach @(
+            @{ Member = 'Count'; Value = 0 }
+            @{ Member = 'Keys'; Value = 'URL' }
+            @{ Member = 'Values'; Value = 'x' }
+            @{ Member = 'Item'; Value = 'y' }
+        ) {
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + @{ platformAccountProperties = @{ $Member = $Value; URL = 'new' } })
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $P = $PesterBoundParameters['platformAccountProperties']
+                $P.psbase.Count -eq 2 -and $P.ContainsKey($Member) -and $P[$Member] -eq $Value -and $P['URL'] -eq 'new'
+            }
+        }
+
+        It 'patches property <Member> and URL with Set-PASAccount' -ForEach @(
+            @{ Member = 'Count'; Value = 0 }
+            @{ Member = 'Keys'; Value = 'URL' }
+            @{ Member = 'Values'; Value = 'x' }
+            @{ Member = 'Item'; Value = 'y' }
+        ) {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ id = '9_1'; name = 'n'; safeName = 'MSafe'; platformAccountProperties = [PSCustomObject]@{ URL = 'old' } } } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters ($Vp + @{ SafeName = 'MSafe' }) -Metadata ($Core + @{ platformAccountProperties = @{ $Member = $Value; URL = 'new' } })
+            Should -Invoke Set-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $Ops = @($PesterBoundParameters['operations'])
+                $Ops.Count -eq 2 -and
+                @($Ops | Where-Object { $_.op -eq 'add' -and $_.path -ceq "/platformAccountProperties/$Member" -and $_.value -eq $Value }).Count -eq 1 -and
+                @($Ops | Where-Object { $_.op -eq 'replace' -and $_.path -ceq '/platformAccountProperties/URL' -and $_.value -eq 'new' }).Count -eq 1
+            }
+            Should -Invoke Invoke-PASCPMOperation -ModuleName $ExtensionModule.Name -Times 1 -Exactly
+        }
+
+        It 'finds platformAccountProperties when Metadata also has a key named Keys' {
+            Mock Get-PASAccount -MockWith {} -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'n' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata ($Core + @{ Keys = 'SafeName'; platformAccountProperties = @{ URL = 'new' } })
+            Should -Invoke Add-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                $PesterBoundParameters['platformAccountProperties']['URL'] -eq 'new' -and $SafeName -eq 'MSafe' -and $PlatformId -eq 'SwsExample'
+            }
+        }
     }
 
     Context 'when connection method is REST and Set-Secret must stay within the vault lookup scope' {
