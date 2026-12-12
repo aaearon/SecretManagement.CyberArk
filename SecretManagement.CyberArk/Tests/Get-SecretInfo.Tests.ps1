@@ -67,6 +67,37 @@ Describe 'Get-SecretInfo' {
             Should -Invoke -CommandName Get-PASAccount -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter { $safeName -eq 'safea' }
         }
 
+        It 'leaves out names that match accounts in several safes, with one warning suggesting safeName' {
+            Mock Get-PASAccount -MockWith {
+                @(
+                    [PSCustomObject]@{ id = '1'; name = 'PluginManagerUser'; safeName = 'SafeA' },
+                    [PSCustomObject]@{ id = '2'; name = 'unique'; safeName = 'SafeA' },
+                    [PSCustomObject]@{ id = '3'; name = 'pluginmanageruser'; safeName = 'SafeB' },
+                    [PSCustomObject]@{ id = '4'; name = 'Dup2'; safeName = 'SafeA' },
+                    [PSCustomObject]@{ id = '5'; name = 'Dup2'; safeName = 'SafeB' }
+                )
+            } -ModuleName $ExtensionModule.Name
+            $Info = @(Get-SecretInfo -Filter '*' -VaultName $VaultName -AdditionalParameters $VaultParams -WarningVariable Warn -WarningAction SilentlyContinue)
+            $Info.Name | Should -Be @('unique')
+            $Warn.Count | Should -Be 1
+            "$Warn" | Should -BeLike '*PluginManagerUser*'
+            "$Warn" | Should -BeLike '*Dup2*'
+            "$Warn" | Should -BeLike '*safeName*'
+        }
+
+        It 'returns accounts with the same name once safeName scopes them to one safe, without a warning' {
+            Mock Get-PASAccount -MockWith {
+                @(
+                    [PSCustomObject]@{ id = '1'; name = 'PluginManagerUser'; safeName = 'SafeA' },
+                    [PSCustomObject]@{ id = '3'; name = 'PluginManagerUser'; safeName = 'SafeB' }
+                )
+            } -ModuleName $ExtensionModule.Name
+            $Info = @(Get-SecretInfo -Filter '*' -VaultName $VaultName -AdditionalParameters ($VaultParams + @{ safeName = 'SafeB' }) -WarningVariable Warn)
+            $Info.Name | Should -Be @('PluginManagerUser')
+            $Info[0].Metadata.id | Should -Be '3'
+            $Warn.Count | Should -Be 0
+        }
+
         It 'writes an error with the exception message instead of throwing when the lookup fails' {
             Mock Get-PASAccount -MockWith { throw 'pvwa unreachable' } -ModuleName $ExtensionModule.Name
             Get-SecretInfo -Filter '*' -VaultName $VaultName -AdditionalParameters $VaultParams -ErrorAction SilentlyContinue -ErrorVariable Err | Should -BeNullOrEmpty

@@ -103,6 +103,12 @@ Describe 'Public Unlock-SecretVault (REST, stand-in psPAS)' {
         $Result.GetAfterFailedUnlock | Should -BeLike '*Unlock-SecretVault*'
     }
 
+    It 'public Get-SecretInfo lists a vault whose account names repeat across safes, leaving out the repeated name' {
+        Assert-Isolated
+        $Result.ListError | Should -BeNullOrEmpty -Because $Stderr
+        @($Result.ListNames) | Should -Be @('listed')
+    }
+
     It 'logs in a Privilege Cloud service user and keeps the session for a following public Get-Secret' {
         Assert-Isolated
         $Result.CloudUnlockOutput | Should -Be 0 -Because $Stderr

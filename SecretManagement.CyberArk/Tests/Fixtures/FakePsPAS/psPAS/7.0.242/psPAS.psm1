@@ -27,6 +27,14 @@ function Get-PASAccount {
     [CmdletBinding()]
     param ([string] $search, [string] $safeName, [string] $id)
     Assert-Session
+    if (-not $search) {
+        # A listing: like a real tenant, account names repeat across safes
+        return @(
+            [PSCustomObject]@{ id = '1'; name = 'PluginManagerUser'; userName = 'u1'; safeName = 'SafeA' }
+            [PSCustomObject]@{ id = '2'; name = 'PluginManagerUser'; userName = 'u2'; safeName = 'SafeB' }
+            [PSCustomObject]@{ id = '3'; name = 'listed'; userName = 'u3'; safeName = 'SafeA' }
+        ) | Where-Object { -not $safeName -or $_.safeName -eq $safeName }
+    }
     [PSCustomObject]@{ id = '1'; name = $search; userName = 'acctuser'; safeName = $safeName }
 }
 function Get-PASAccountPassword {

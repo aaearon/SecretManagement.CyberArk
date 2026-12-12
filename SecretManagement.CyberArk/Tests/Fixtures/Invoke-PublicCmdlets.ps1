@@ -81,6 +81,19 @@ $Out.CloudGetAfterUnlockError = "$E6"
 $Out.CloudTest = & "$SM\Test-SecretVault" -Name 'CyberArk.CloudTest' -ErrorAction SilentlyContinue -ErrorVariable E7
 $Out.CloudTestError = "$E7"
 
+# Public Get-SecretInfo listing with an account name repeated across safes (no safeName on the vault)
+$List = @{ConnectionType = 'REST'; BaseURI = 'https://pvwa.example'; AuthUserName = 'alice'}
+Register-SecretVault -Name 'CyberArk.ListTest' -ModuleName "$TestsRoot/../../SecretManagement.CyberArk" -VaultParameters $List
+& "$SM\Unlock-SecretVault" -Name 'CyberArk.ListTest' -Password (ConvertTo-SecureString 'good' -AsPlainText -Force)
+try {
+    $Out.ListNames = @(& "$SM\Get-SecretInfo" -Vault 'CyberArk.ListTest' -ErrorAction Stop -WarningAction SilentlyContinue | ForEach-Object Name)
+    $Out.ListError = $null
+} catch {
+    $Out.ListNames = @()
+    $Out.ListError = "$_"
+}
+Unregister-SecretVault -Name 'CyberArk.ListTest'
+
 Unregister-SecretVault -Name 'CyberArk.CloudTest'
 Unregister-SecretVault -Name 'CyberArk.UnlockTest'
 Unregister-SecretVault -Name 'CyberArk.PublicTest'
