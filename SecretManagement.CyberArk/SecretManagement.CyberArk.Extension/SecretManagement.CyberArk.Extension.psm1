@@ -379,11 +379,15 @@ function Set-Secret {
                             }
                         }
                         $UpdateMessage = "Failed to update the secret of account '$Name'"
-                        if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) { $UpdateMessage += ' (its platform account properties were updated)' }
+                        $UpdateNote = $null
+                        if ($null -ne $PlatformProperties -and $PlatformProperties.psbase.Count -gt 0) {
+                            $UpdateMessage += ' (its platform account properties were updated)'
+                            $UpdateNote = "The platform account properties of account '$Name' were updated; its secret was not."
+                        }
                         try {
                             $null = Invoke-PASCPMOperation -AccountID $results[0].id -ChangeTask -NewCredentials $SecretValue
                         } catch {
-                            Write-RestError $_ $UpdateMessage -SideEffect
+                            Write-RestError $_ $UpdateMessage -SideEffect -Note $UpdateNote
                         }
                         return
                     }
@@ -480,12 +484,10 @@ function Get-PlatformPropertyOperations {
 function Get-RestErrorDetail {
     # Formats a psPAS error as ": <CyberArk message> (HTTP <status>, <ErrorCode>)". psPAS throws the CyberArk
     # ErrorMessage as "[status] message" and sets the error id to "<ErrorCode(s)>,<function>". The CyberArk message is
-    # shown as is (status prefix stripped, whitespace collapsed, capped at 500 characters): CyberArk does not echo
-    # secret values, and the module never puts a secret into its own messages.
+    # shown as is (only that status prefix and outer whitespace removed): CyberArk does not echo secret values, and the
+    # module never puts a secret into its own messages.
     param ($ErrorRecord)
-    $Text = ("$($ErrorRecord.Exception.Message)" -replace '^\s*\[\d{3}\]\s*', '' -replace '\s+', ' ').Trim()
-    if ($Text.Length -gt 500) { $Text = $Text.Substring(0, 500) + '...' }
-    $Text = $Text.TrimEnd('.')
+    $Text = ("$($ErrorRecord.Exception.Message)" -replace '^\s*\[\d{3}\]\s*', '').Trim()
     $Parts = @()
     $Status = $null
     foreach ($Ex in @($ErrorRecord.Exception, $ErrorRecord.TargetObject.Exception)) {
@@ -504,7 +506,7 @@ function Get-RestErrorDetail {
     if ($Codes) { $Parts += $Codes -join ',' }
     $Detail = ''
     if ($Parts) { $Detail = " ($($Parts -join ', '))" }
-    if ($Text) { $Detail = ": $Text.$Detail" } else { $Detail = "$Detail." }
+    if ($Text) { $Detail = ": $Text$Detail" }
     return $Detail
 }
 
@@ -894,6 +896,7 @@ function Invoke-VaultRestOperation {
         $SmcaPrevious = Get-AmbientPASSession
         $SmcaInvalid = $false
         $script:SessionInvalidRaised = $false
+        $script:SessionInvalidNote = $null
         $script:SessionInvalidSideEffect = $false
         $script:ManagedSession = $true
         try {
@@ -918,12 +921,12 @@ function Invoke-VaultRestOperation {
         $script:VaultSessions.Remove($VaultName)
         Clear-IdentityCommandState
         if ($SmcaConfig.AuthType -ne 'Windows') {
-            Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again."
+            Write-Error "The CyberArk session of vault '$VaultName' is no longer valid (it may have expired). Run Unlock-SecretVault -Name '$VaultName' again.$(if ($script:SessionInvalidNote) { " $script:SessionInvalidNote" })"
             return
         }
         if ($script:SessionInvalidSideEffect) {
             # Retrieving a password, adding, updating or removing is never repeated automatically
-            Write-Error "CyberArk rejected the session of vault '$VaultName' (it may have expired) during an operation that is not repeated automatically. Run the command again to log in and retry."
+            Write-Error "CyberArk rejected the session of vault '$VaultName' (it may have expired) during an operation that is not repeated automatically. Run the command again to log in and retry.$(if ($script:SessionInvalidNote) { " $script:SessionInvalidNote" })"
             return
         }
     }
@@ -934,10 +937,12 @@ function Write-RestError {
     # Reports a failed psPAS call. Under a vault's own session a confirmed invalid session (HTTP 401) is raised to
     # Invoke-VaultRestOperation instead, which invalidates the session. The message carries the CyberArk error text,
     # HTTP status and error code (Get-RestErrorDetail). -SideEffect marks a call that must not be retried after a 401.
-    param ($ErrorRecord, [string] $Message, [switch] $SideEffect)
+    # -Note (for example a partial update) is kept with the invalid-session error that replaces $Message on a 401.
+    param ($ErrorRecord, [string] $Message, [switch] $SideEffect, [string] $Note)
     if ($script:ManagedSession -and (Test-InvalidSessionError -ErrorRecord $ErrorRecord)) {
         $script:SessionInvalidRaised = $true
         $script:SessionInvalidSideEffect = [bool]$SideEffect
+        $script:SessionInvalidNote = $Note
         throw 'The CyberArk session is no longer valid.'
     }
     Write-Error "$Message$(Get-RestErrorDetail -ErrorRecord $ErrorRecord)"
