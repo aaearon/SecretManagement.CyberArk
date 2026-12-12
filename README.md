@@ -154,7 +154,7 @@ Pipeline input is not forwarded to the extension: SecretManagement's `Get-Secret
 
 ### Set-Secret
 
-REST only. `-Secret` may be a `SecureString`, a string or a `PSCredential` (its password is used, and its user name unless `userName` comes from `-Metadata` or the vault parameters). Pass the target as `-Metadata`; keys are case-insensitive. `SafeName` and `PlatformId` are required, `address` and `userName` optional. Any `VaultParameters` with the same names act as defaults: a non-empty Metadata value wins per key, otherwise the vault parameter is used. Other Metadata keys are ignored. If `SafeName` or `PlatformId` is missing from both, an error is written and nothing is created.
+REST only. `-Secret` may be a `SecureString`, a string or a `PSCredential` (its password is used, and its user name unless `userName` comes from `-Metadata` or the vault parameters). Pass the target as `-Metadata`; keys are case-insensitive. `SafeName` and `PlatformId` are required, `address` and `userName` optional. Any `VaultParameters` with the same names act as defaults: a non-empty Metadata value wins per key, otherwise the vault parameter is used. Platform account properties (the platform-specific fields of the CyberArk API's `platformAccountProperties`, for example a `URL` the platform makes mandatory) go in a nested hashtable under the Metadata key `platformAccountProperties`; values must be strings, integers or booleans, property names are sent as you spell them. Other Metadata keys are ignored. If `SafeName` or `PlatformId` is missing from both, an error is written and nothing is created.
 
 ```powershell
 $Secret = ConvertTo-SecureString 'verySecret!' -AsPlainText -Force
@@ -164,13 +164,23 @@ Set-Secret -Vault CyberArk -Name localAdmin10 -Secret $Secret -Metadata @{
     address    = 'iosharp.lab'
     userName   = 'localAdmin10'
 }
+
+# A platform with mandatory platform account properties
+Set-Secret -Vault CyberArk -Name github-svc -Secret $Secret -Metadata @{
+    SafeName                  = 'Web'
+    PlatformId                = 'SwsExample'
+    address                   = 'github.com'
+    platformAccountProperties = @{ URL = 'https://github.com/login' }
+}
 ```
 
 One vault can therefore serve any safe/platform. To avoid repeating values, register defaults (`SafeName`, `PlatformId`, `address`, `userName`) in the `VaultParameters` and override per call with `-Metadata`.
 
 The value passed to `-Name` is used as the `name` property of the account in CyberArk.
 
-If exactly one account with that exact `name` already exists in the target safe, `Set-Secret` replaces its stored secret in the Vault (`Invoke-PASCPMOperation -ChangeTask -NewCredentials`; the CPM does not change the password on the target system) instead of adding a new account. Only the secret is updated: `PlatformId`, `address`, `userName` and the `PSCredential` user name are not compared with or changed on an existing account. If no account matches, a new one is added; if several match, an error is written and nothing is added or updated. An existing account is only updated if it is the account `Get-Secret` resolves for the same `-Name` with the vault's own parameters (the registered `SafeName`, or all safes when none is registered, where the name must be unique). If the matching account in the target safe is outside that scope, for example when `-Metadata` names a different safe than the registered `SafeName`, an error is written and nothing is added or updated. SecretManagement enforces `-NoClobber` by calling `Get-Secret` before the extension, so this keeps `-NoClobber` from being bypassed; a new account can still be added to a `-Metadata` safe while an account with the same name exists in the registered safe. Errors from psPAS report only the HTTP status code and CyberArk error code, never the raw message. `Set-Secret` writes no output on success.
+If exactly one account with that exact `name` already exists in the target safe, `Set-Secret` replaces its stored secret in the Vault (`Invoke-PASCPMOperation -ChangeTask -NewCredentials`; the CPM does not change the password on the target system) instead of adding a new account. `PlatformId`, `address`, `userName` and the `PSCredential` user name are not compared with or changed on an existing account. Supplied `platformAccountProperties` are updated first (`Set-PASAccount` JSON-patch operations: `replace` for a property the account already has, `add` for a new one); if that fails, the secret is not updated. If the secret update fails after the properties were updated, the error says so. If no account matches, a new one is added; if several match, an error is written and nothing is added or updated. An existing account is only updated if it is the account `Get-Secret` resolves for the same `-Name` with the vault's own parameters (the registered `SafeName`, or all safes when none is registered, where the name must be unique). If the matching account in the target safe is outside that scope, for example when `-Metadata` names a different safe than the registered `SafeName`, an error is written and nothing is added or updated. SecretManagement enforces `-NoClobber` by calling `Get-Secret` before the extension, so this keeps `-NoClobber` from being bypassed; a new account can still be added to a `-Metadata` safe while an account with the same name exists in the registered safe. `Set-Secret` writes no output on success.
+
+Platform account properties are not returned by `Get-SecretInfo`: SecretManagement metadata cannot hold a nested hashtable.
 
 ### Remove-Secret
 
@@ -200,4 +210,4 @@ A missing requirement (or an unknown `ConnectionType`) writes an error naming it
 
 ### Errors
 
-Failures are written as normal PowerShell errors with the real message (SecretManagement would otherwise replace a thrown message with a generic "Unable to ..."). Use `-ErrorAction Stop` to make them terminating. Unsupported operations (`Set-Secret`/`Remove-Secret` on Credential Provider types) also write errors.
+Failures are written as normal PowerShell errors with the real message (SecretManagement would otherwise replace a thrown message with a generic "Unable to ..."). Use `-ErrorAction Stop` to make them terminating. REST errors include the CyberArk error message, HTTP status and error code, for example `Failed to add account 'github-svc': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. For `Set-Secret`, a message that contains the secret value (in any case, URL-, HTML- or JSON-encoded, base64, or any 6-character fragment of it) is replaced by `(error message withheld)`; the status and code are still shown. Unsupported operations (`Set-Secret`/`Remove-Secret` on Credential Provider types) also write errors.
