@@ -32,6 +32,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Security
 
+- `AuthType = 'ServiceUser'`: IdentityCommand (which psPAS uses for the login) keeps its last invocation, including the login `PSCredential`, plus results, errors and the token in its module session. The vault clears that state after every service user login (successful or not), on `Unregister-SecretVault` and when a session is rejected, so the password is not recoverable from the extension runspace. psPAS's own session is restored to the pre-login state and the cached copy keeps no `LastCommand`/`LastCommandResults`/`LastError`.
 - REST `Set-Secret` errors no longer include raw exception text, which could contain the secret; they report only the HTTP status code and CyberArk error code, with the secret value redacted.
 - A non-boolean string such as `'0'` or `'no'` for `SkipCertificateCheck` or `UseDefaultCredentials` no longer enables the switch.
 

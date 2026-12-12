@@ -39,6 +39,26 @@ work unchanged.
 - `Test-SecretVault`: when `Get-PASLoggedOnUser` has no `UseGen1API` parameter (psPAS < 8.0.0) it writes an error naming
   psPAS 8.0.0 and returns `$false` (no login attempt, no module minimum raised); otherwise the usual check.
 
+## Credential retention (review finding)
+
+IdentityCommand 0.3.61 keeps `$script:ISPSSSession` (tenant_url, User, WebSession with the bearer token, LastCommand,
+LastCommandResults, LastError, ...). `Invoke-IDRestMethod` stores the caller's `MyInvocation` as `LastCommand`, so
+`(Get-IDSession).LastCommand.BoundParameters.Credential` held the service user's password. psPAS copies the WebSession
+object into its own session, so `Clear-IdentityCommandState` nulls every `ISPSSSession` field of every loaded
+IdentityCommand instance: in `New-VaultRestSession`'s `finally` (success and failure), in `Unregister-SecretVault` and
+when a 401 discards a session. psPAS's own state needs no extra scrub: its `LastCommand` is the caller of
+`Invoke-PASRestMethod` (`Get-PASServer` etc. after an ISPSS login), the ambient session is restored to the pre-login
+snapshot, and the cached snapshot drops `LastCommand`, `LastCommandResults` and `LastError`.
+`IdentityCommandState.Tests.ps1` drives the real modules (HTTP and IdentityCommand's response parser mocked) and scans
+both modules' state and the cache for a `PSCredential` or the password after unlock, failed unlock and unregister.
+
+## Name lookups (live finding)
+
+CyberArk `-search` is word based and missed exact names such as `10.150.5.230-root2`. `Find-AccountByName` searches
+first and, without an exact (or, for `Get-SecretInfo`, `-like`) match, lists `Get-PASAccount -safeName <safe>` (Gen2Query
+set, available in psPAS 7.0.242 and 8.2.0) or all accounts, then filters client-side. Wildcard filters that the search
+matches only partially can still miss names; set `safeName` on large tenants.
+
 ## Tests
 
 Unit (`RestSession.Tests.ps1`): binding for both forms (exact bound-parameter set), case-insensitive `AuthType`,

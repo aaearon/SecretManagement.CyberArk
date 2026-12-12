@@ -125,7 +125,7 @@ Register-SecretVault -Name CyberArkCloud -ModuleName SecretManagement.CyberArk -
 Unlock-SecretVault -Name CyberArkCloud -Password (Read-Host 'Service user password' -AsSecureString) -ErrorAction Stop
 ```
 
-- psPAS logs service users in through the [IdentityCommand](https://github.com/pspete/IdentityCommand) module. It is not installed with this extension: run `Install-Module IdentityCommand`. Without it, `Unlock-SecretVault` fails with an error saying so.
+- psPAS logs service users in through the [IdentityCommand](https://github.com/pspete/IdentityCommand) module. It is not installed with this extension: run `Install-Module IdentityCommand`. Without it, `Unlock-SecretVault` fails with an error saying so. IdentityCommand keeps the last login (including the credential) and token in its module state; the vault clears that state after each login, on `Unregister-SecretVault` and when a session is rejected. Do not use IdentityCommand's own session in the vault runspace.
 - psPAS 7.0.242 can log in, but its `Get-PASLoggedOnUser` supports only self-hosted PVWA, so `Test-SecretVault` on a `ServiceUser` vault needs psPAS 8.0.0 or later and otherwise returns `$false` with an error naming that version. `Get-Secret` and the other commands do not need it.
 - The session is tied to the tenant: changing `TenantSubdomain` (compared case-insensitively), either URL, `AuthUserName` or `PVWAAppName` locks the vault again.
 
