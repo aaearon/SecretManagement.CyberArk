@@ -495,6 +495,10 @@ function Test-SecretVault {
                 return $false
             }
             if ($null -eq $Config) { return (Test-PASSession) }
+            if ($Config.AuthType -eq 'ServiceUser' -and -not (Test-PASLoggedOnUserCloudSupport)) {
+                Write-Error "Test-SecretVault for AuthType ServiceUser needs psPAS 8.0.0 or later: Get-PASLoggedOnUser in older psPAS supports only self-hosted PVWA. Get-Secret and the other operations do not need it."
+                return $false
+            }
             # A small authenticated read-only call under the vault's own session (Windows logs in if needed)
             $Result = @(Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
                 try {
@@ -533,7 +537,7 @@ function Unlock-SecretVault {
     $script:VaultSessions.Remove($VaultName)
     if ($AdditionalParameters.ConnectionType -ne 'REST') { throw 'Unlock-SecretVault is only supported for ConnectionType REST.' }
     $Config = Get-RestAuthConfig -AdditionalParameters $AdditionalParameters
-    if ($null -eq $Config) { throw "Unlock-SecretVault requires the vault parameter 'BaseURI'." }
+    if ($null -eq $Config) { throw "Unlock-SecretVault requires the vault parameter 'BaseURI', or AuthType ServiceUser for Privilege Cloud." }
 
     try {
         $Session = New-VaultRestSession -Config $Config -Password $Password
@@ -554,31 +558,36 @@ function Unregister-SecretVault {
 }
 
 function Get-RestAuthConfig {
-    # Validated REST authentication settings, or $null without BaseURI (the ambient psPAS session is used then).
-    # Throws on invalid configuration, naming the parameter but not secret values.
+    # Validated REST authentication settings, or $null without BaseURI and without AuthType ServiceUser (the ambient
+    # psPAS session is used then). Throws on invalid configuration, naming the parameter but not secret values.
     param ([hashtable] $AdditionalParameters)
 
+    $AuthType = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthType'
+    $CloudKeys = 'TenantSubdomain', 'IdentityTenantURL', 'PrivilegeCloudURL'
+    $Cloud = @{}
+    foreach ($Key in $CloudKeys) { $Cloud[$Key] = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key $Key }
     $BaseURI = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'BaseURI'
+    if ("$AuthType" -ieq 'ServiceUser') {
+        return (Get-ServiceUserAuthConfig -AdditionalParameters $AdditionalParameters -Cloud $Cloud -BaseURI $BaseURI)
+    }
+    if (@($CloudKeys | Where-Object { $null -ne $Cloud[$_] }).Count -gt 0) {
+        throw "Vault parameters 'TenantSubdomain', 'IdentityTenantURL' and 'PrivilegeCloudURL' are only used with AuthType ServiceUser."
+    }
+
     if ($null -eq $BaseURI) { return $null }
     $Uri = $null
     if (-not [Uri]::TryCreate("$BaseURI", [UriKind]::Absolute, [ref] $Uri) -or $Uri.Scheme -ne 'https') {
         throw "Vault parameter 'BaseURI' must be an absolute https:// address."
     }
 
-    $AuthType = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthType'
     if ($null -eq $AuthType) { $AuthType = 'CyberArk' }
     $AuthType = 'CyberArk', 'LDAP', 'Windows' | Where-Object { $_ -ieq "$AuthType" }
-    if (-not $AuthType) { throw "Vault parameter 'AuthType' must be CyberArk, LDAP or Windows." }
+    if (-not $AuthType) { throw "Vault parameter 'AuthType' must be CyberArk, LDAP, Windows or ServiceUser." }
 
     $AuthUserName = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthUserName'
     if ($AuthType -ne 'Windows' -and $null -eq $AuthUserName) { throw "Vault parameter 'AuthUserName' is required for AuthType $AuthType." }
 
-    # psPAS keeps certificate bypass outside its session (module state on PowerShell 7, process-wide policy on 5.1)
-    # and Use-PASSession does not restore it, so it would leak into other vaults' requests
-    $SkipValue = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'SkipCertificateCheck'
-    if ($null -ne $SkipValue -and (ConvertTo-VaultBoolean -Name 'SkipCertificateCheck' -Value $SkipValue)) {
-        throw "Vault parameter 'SkipCertificateCheck' is not supported with 'BaseURI': psPAS cannot scope certificate bypass to one vault. Trust the PVWA certificate instead."
-    }
+    Assert-NoCertificateBypass -AdditionalParameters $AdditionalParameters -Mode "'BaseURI'"
 
     $Config = [PSCustomObject]@{
         BaseURI      = "$BaseURI".TrimEnd('/')
@@ -590,10 +599,85 @@ function Get-RestAuthConfig {
     # A session belongs to this exact configuration; any change makes the vault locked again. Only scheme and host are
     # case-insensitive; path, PVWAAppName and AuthUserName keep their case. JSON keeps the parts unambiguous.
     $Config.Fingerprint = ConvertTo-Json -Compress -InputObject @(
-        $Uri.Scheme.ToLowerInvariant(), $Uri.Host.ToLowerInvariant(), $Uri.Port, $Uri.PathAndQuery.TrimEnd('/'),
-        $Config.AuthType, $Config.AuthUserName, "$($Config.PVWAAppName)"
+        (Get-UriFingerprintPart -Uri $Uri) + @($Config.AuthType, $Config.AuthUserName, "$($Config.PVWAAppName)")
     )
     $Config
+}
+
+function Get-ServiceUserAuthConfig {
+    # Privilege Cloud (Shared Services) login with an Identity service user: TenantSubdomain, or IdentityTenantURL and
+    # PrivilegeCloudURL. BaseURI is not used; psPAS derives the Privilege Cloud address itself.
+    param ([hashtable] $AdditionalParameters, [hashtable] $Cloud, $BaseURI)
+
+    $Usage = "Set 'TenantSubdomain', or both 'IdentityTenantURL' and 'PrivilegeCloudURL'."
+    if ($null -ne $BaseURI) { throw "Vault parameter 'BaseURI' is not used with AuthType ServiceUser. $Usage" }
+    $HasUrl = $null -ne $Cloud.IdentityTenantURL -or $null -ne $Cloud.PrivilegeCloudURL
+    if ($null -ne $Cloud.TenantSubdomain -and $HasUrl) { throw "AuthType ServiceUser takes either 'TenantSubdomain' or 'IdentityTenantURL' and 'PrivilegeCloudURL', not both." }
+    if ($null -eq $Cloud.TenantSubdomain -and -not $HasUrl) { throw "AuthType ServiceUser needs the Privilege Cloud tenant. $Usage" }
+
+    $AuthUserName = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'AuthUserName'
+    if ($null -eq $AuthUserName) { throw "Vault parameter 'AuthUserName' is required for AuthType ServiceUser." }
+    Assert-NoCertificateBypass -AdditionalParameters $AdditionalParameters -Mode 'AuthType ServiceUser'
+
+    $Config = [PSCustomObject]@{
+        BaseURI           = $null
+        AuthType          = 'ServiceUser'
+        AuthUserName      = "$AuthUserName"
+        PVWAAppName       = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'PVWAAppName'
+        TenantSubdomain   = $null
+        IdentityTenantURL = $null
+        PrivilegeCloudURL = $null
+        Fingerprint       = $null
+    }
+    if ($null -ne $Cloud.TenantSubdomain) {
+        if ("$($Cloud.TenantSubdomain)" -notmatch '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$') {
+            throw "Vault parameter 'TenantSubdomain' must be the tenant subdomain only (the first label of <subdomain>.cyberark.cloud), not a URL."
+        }
+        $Config.TenantSubdomain = "$($Cloud.TenantSubdomain)"
+        # DNS names are case-insensitive
+        $Parts = @('Subdomain', $Config.TenantSubdomain.ToLowerInvariant())
+    } else {
+        $Parts = @('URL')
+        foreach ($Key in 'IdentityTenantURL', 'PrivilegeCloudURL') {
+            $Uri = $null
+            if ($null -eq $Cloud[$Key] -or -not [Uri]::TryCreate("$($Cloud[$Key])", [UriKind]::Absolute, [ref] $Uri) -or $Uri.Scheme -ne 'https') {
+                throw "Vault parameter '$Key' must be an absolute https:// address (AuthType ServiceUser needs both 'IdentityTenantURL' and 'PrivilegeCloudURL')."
+            }
+            $Config.$Key = "$($Cloud[$Key])".TrimEnd('/')
+            $Parts += Get-UriFingerprintPart -Uri $Uri
+        }
+    }
+    $Config.Fingerprint = ConvertTo-Json -Compress -InputObject @(
+        @('ServiceUser') + $Parts + @($Config.AuthUserName, "$($Config.PVWAAppName)")
+    )
+    $Config
+}
+
+function Get-UriFingerprintPart {
+    # Scheme and host lower-cased, port, path and query with their case kept
+    param ([Uri] $Uri)
+    @($Uri.Scheme.ToLowerInvariant(), $Uri.Host.ToLowerInvariant(), $Uri.Port, $Uri.PathAndQuery.TrimEnd('/'))
+}
+
+function Assert-NoCertificateBypass {
+    # psPAS keeps certificate bypass outside its session (module state on PowerShell 7, process-wide policy on 5.1)
+    # and Use-PASSession does not restore it, so it would leak into other vaults' requests
+    param ([hashtable] $AdditionalParameters, [string] $Mode)
+    $SkipValue = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'SkipCertificateCheck'
+    if ($null -ne $SkipValue -and (ConvertTo-VaultBoolean -Name 'SkipCertificateCheck' -Value $SkipValue)) {
+        throw "Vault parameter 'SkipCertificateCheck' is not supported with ${Mode}: psPAS cannot scope certificate bypass to one vault. Trust the server certificate instead."
+    }
+}
+
+function Test-IdentityCommandModule {
+    # psPAS logs Privilege Cloud service users in through the IdentityCommand module (not a dependency of this module)
+    [bool](Get-Module -Name IdentityCommand) -or [bool](Get-Module -ListAvailable -Name IdentityCommand)
+}
+
+function Test-PASLoggedOnUserCloudSupport {
+    # psPAS 8.0.0 added the Gen2 Get-PASLoggedOnUser (/api/currentuser); before that it is self-hosted only
+    $Command = Get-Command -Name Get-PASLoggedOnUser -ErrorAction SilentlyContinue
+    $null -ne $Command -and $Command.Parameters.ContainsKey('UseGen1API')
 }
 
 function New-VaultRestSession {
@@ -601,14 +685,30 @@ function New-VaultRestSession {
     # restored afterwards. Throws on failure.
     param ($Config, [SecureString] $Password)
 
-    $Parameters = @{ BaseURI = $Config.BaseURI }
+    $Parameters = @{}
     if ($Config.AuthType -eq 'Windows') {
         # psPAS 'integrated' parameter set: logs on as the current identity; -type is not part of that set
+        $Parameters.BaseURI = $Config.BaseURI
         $Parameters.UseDefaultCredentials = $true
     } else {
+        if ($Config.AuthType -eq 'ServiceUser' -and -not (Test-IdentityCommandModule)) {
+            throw 'AuthType ServiceUser needs the IdentityCommand module, which psPAS uses for Privilege Cloud logins. Install it with: Install-Module IdentityCommand'
+        }
         if ($null -eq $Password) { throw 'A password is required.' }
         $Parameters.Credential = New-Object -TypeName System.Management.Automation.PSCredential -ArgumentList $Config.AuthUserName, $Password
-        $Parameters.type = $Config.AuthType
+        if ($Config.AuthType -eq 'ServiceUser') {
+            # psPAS 'ISPSS-Subdomain-ServiceUser' / 'ISPSS-URL-ServiceUser' parameter sets
+            $Parameters.ServiceUser = $true
+            if ($Config.TenantSubdomain) {
+                $Parameters.TenantSubdomain = $Config.TenantSubdomain
+            } else {
+                $Parameters.IdentityTenantURL = $Config.IdentityTenantURL
+                $Parameters.PrivilegeCloudURL = $Config.PrivilegeCloudURL
+            }
+        } else {
+            $Parameters.BaseURI = $Config.BaseURI
+            $Parameters.type = $Config.AuthType
+        }
     }
     if ($Config.PVWAAppName) { $Parameters.PVWAAppName = $Config.PVWAAppName }
 
