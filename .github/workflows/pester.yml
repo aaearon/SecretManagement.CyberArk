@@ -97,6 +97,11 @@ jobs:
             throw "Requested psPAS $requested but loaded $($loaded.Version)"
           }
 
+      - name: Checks the module package contains production files only
+        run: |
+          $Stage = ./.github/scripts/New-ModuleStage.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'stage')
+          Get-ChildItem $Stage -Recurse -File | ForEach-Object { $_.FullName.Substring($Stage.Length + 1) } | Write-Host
+
       - name: Executes Pester tests
         run: |
           Import-Module Pester -MinimumVersion 5.2.0 -MaximumVersion 5.99.99

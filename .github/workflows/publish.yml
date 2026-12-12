@@ -33,4 +33,7 @@ jobs:
           PS_GALLERY_KEY: ${{ secrets.PS_GALLERY_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
-          Publish-Module -Path SecretManagement.CyberArk -NuGetApiKey $env:PS_GALLERY_KEY
+          # Publish only the production files: Tests/ (with its fake psPAS, IdentityCommand and EchoVault modules) stays out.
+          $Stage = ./.github/scripts/New-ModuleStage.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'stage')
+          Get-ChildItem $Stage -Recurse -File | ForEach-Object { $_.FullName.Substring($Stage.Length + 1) } | Write-Host
+          Publish-Module -Path $Stage -NuGetApiKey $env:PS_GALLERY_KEY

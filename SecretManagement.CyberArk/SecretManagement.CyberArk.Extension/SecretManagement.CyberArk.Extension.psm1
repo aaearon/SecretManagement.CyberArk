@@ -999,7 +999,7 @@ function Invoke-GetCCPCredential {
 
     $GetCCPCredentialParameters = @{}
     $IgnoredKeys = @()
-    foreach ($Key in $AdditionalParameters.Keys) {
+    foreach ($Key in @($AdditionalParameters.psbase.Keys)) {
         if ($Key -in $AllowedKeys) {
             $CanonicalKey = $AllowedKeys | Where-Object { $_ -eq $Key }
             $Value = $AdditionalParameters[$Key]
