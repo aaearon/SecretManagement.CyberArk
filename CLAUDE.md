@@ -30,7 +30,7 @@ CI (`.github/workflows/pester.yml`) tests psPAS 7.0.242 and latest on ubuntu and
 - `Get-Secret` returns `$null` for not found; return exactly one of byte[], string, SecureString, PSCredential, Hashtable (we return PSCredential).
 - `Get-SecretInfo` metadata values: string, int or DateTime only, copied via allowlists. It must implement wildcard matching itself (`$Filter`, empty means `*`).
 - VaultParameters persist as plaintext JSON: primitives only, no PSCredential/SecureString/certificate objects or secrets.
-- Never put secret values in messages or verbose output. REST errors go through `Write-RestError` -> `Get-RestErrorDetail` (": <CyberArk message> (HTTP <status>, <ErrorCode>)"); calls involving a secret pass `-Secret`, and `Test-SecretExposure` withholds a message containing it (any case, URL/HTML/JSON-encoded, base64, 6-character fragments).
+- Never put secret values in messages or verbose output. REST errors go through `Write-RestError` -> `Get-RestErrorDetail` (": <CyberArk message> (HTTP <status>, <ErrorCode>)"); calls involving a secret pass `-Secret`, and `Test-SecretExposure` withholds a message exposing it: checks the raw message before formatting plus repeatedly URL/HTML/JSON-decoded forms, whitespace-insensitive, for 6-character fragments (any case) and base64; fails closed. Hashtables with user keys (Metadata, platform properties, VaultParameters) are read via `.psbase.Keys`/`.psbase.Count` (a key named `Keys` or `Count` shadows the member).
 
 ## Architecture
 
