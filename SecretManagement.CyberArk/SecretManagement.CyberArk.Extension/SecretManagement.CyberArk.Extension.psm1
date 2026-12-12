@@ -202,7 +202,14 @@ function Get-SecretInfo {
         $Secrets.Add($SecretInfo)
     }
 
-    return $Secrets
+    # SecretManagement needs unique names per vault, and Get-Secret rejects a name that matches several accounts
+    # (CyberArk names are unique per safe only), so such names are left out with one warning.
+    $Groups = @($Secrets | Group-Object -Property Name)
+    $Duplicates = @($Groups | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name })
+    if ($Duplicates.Count -gt 0) {
+        Write-Warning "Vault '$VaultName': left out names that match more than one account: $($Duplicates -join ', '). Set the 'safeName' vault parameter to scope the vault to one safe."
+    }
+    return @($Groups | Where-Object { $_.Count -eq 1 } | ForEach-Object { $_.Group[0] })
 }
 
 function ConvertTo-SecretMetadataValue {
