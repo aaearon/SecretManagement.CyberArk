@@ -39,6 +39,15 @@ Describe 'Remove-Secret' {
             "$Err" | Should -BeLike '*delete denied*'
         }
 
+        It 'reports the CyberArk message, HTTP status and error code of a psPAS error' {
+            Mock Get-PASAccount -MockWith { [PSCustomObject]@{ name = 'admin'; Id = '1' } } -ModuleName $ExtensionModule.Name
+            Mock Remove-PASAccount -MockWith {
+                throw [System.Management.Automation.ErrorRecord]::new([System.Exception]::new('[403] You are not authorized to perform this action.'), 'PASWS013E,Remove-PASAccount', 'NotSpecified', $null)
+            } -ModuleName $ExtensionModule.Name
+            Remove-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $VaultParams -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$($Err | Where-Object { $_.FullyQualifiedErrorId -like '*WriteErrorException,Remove-Secret' })" | Should -BeExactly "Failed to remove account 'admin': You are not authorized to perform this action. (HTTP 403, PASWS013E)"
+        }
+
         It 'errors and does not remove when only substring matches are found' {
             Mock Get-PASAccount -MockWith {
                 @(
