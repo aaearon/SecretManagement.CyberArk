@@ -515,6 +515,26 @@ Describe 'Set-Secret' {
             "$Own $out" | Should -Not -BeLike '*ab cd ef*'
         }
 
+        It 'withholds a JSON \u-escaped secret with literal backslashes (<Case>)' -ForEach @(
+            # Secrets are literal strings: \n, \t, \\ and A are backslash sequences, not control characters
+            @{ Case = 'literal \n, whole'; Secret = 'ab\ndef'; Encode = { param($s) $s } }
+            @{ Case = 'literal \t, whole'; Secret = 'tab\tq9z'; Encode = { param($s) $s } }
+            @{ Case = 'literal \\ and A, whole'; Secret = 'q\tw\\eAr'; Encode = { param($s) $s } }
+            @{ Case = 'literal \\ and A, 6-character fragment'; Secret = 'q\tw\\eAr'; Encode = { param($s) $s.Substring(3, 6) } }
+            @{ Case = 'literal \n, URL-encoded after escaping'; Secret = 'ab\ndef'; Encode = { param($s) $s }; Url = $true }
+            @{ Case = 'literal \\ and A, fragment URL-encoded after escaping'; Secret = 'q\tw\\eAr'; Encode = { param($s) $s.Substring(3, 6) }; Url = $true }
+        ) {
+            $Escaped = -join ((& $Encode $Secret).ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
+            if ($Url) { $Escaped = [uri]::EscapeDataString($Escaped) }
+            $Text = "[400] Value $Escaped is invalid"
+            $S = ConvertTo-SecureString $Secret -AsPlainText -Force
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
+            $out = Set-Secret -Name 'x' -Secret $S -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction Continue -ErrorVariable Err *>&1 | Out-String
+            $Own = "$(Get-OwnError $Err)"
+            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
+            $Own | Should -Not -BeLike '*is invalid*'
+        }
+
         It 'still shows a message with backslashes, percent signs and entities that does not contain the secret' {
             Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Path C:\temp\new is 100% full &amp; locked %zz.') } -ModuleName $ExtensionModule.Name
             Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
