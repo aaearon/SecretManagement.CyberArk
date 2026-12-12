@@ -156,18 +156,10 @@ function Get-SecretInfo {
         'REST' {
             $Keys = $RestKeys
             $results = @(Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
-                # Search with the longest non-wildcard fragment, then apply the real wildcard match locally.
-                # Character classes and backtick escapes make the literal fragments unreliable, so skip the prefilter then.
-                $SearchText = $null
-                if ($Filter -notmatch '[\[`]') {
-                    $SearchText = [regex]::Split($Filter, '[*?\[\]]') | Sort-Object -Property Length -Descending | Select-Object -First 1
-                }
-                $GetPASAccountParameters = @{}
-                if ($SearchText) { $GetPASAccountParameters.search = $SearchText }
+                # Same lookup as Get-Secret, with the real wildcard match applied locally
                 $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
-                if ($VaultSafe) { $GetPASAccountParameters.safeName = $VaultSafe }
                 try {
-                    $Found = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -like $Filter } | Select-AccountInVaultSafe -SafeName $VaultSafe)
+                    $Found = @(Find-AccountByName -Name $Filter -SafeName $VaultSafe -Wildcard)
                 } catch {
                     Write-RestError $_ "Failed to look up accounts matching '$Filter'"
                     return
@@ -257,11 +249,9 @@ function Remove-Secret {
         }
         'REST' {
             Invoke-VaultRestOperation -VaultName $VaultName -AdditionalParameters $AdditionalParameters -Operation {
-                $GetPASAccountParameters = @{ search = "$Name" }
                 $VaultSafe = Get-CaseInsensitiveValue -Table $AdditionalParameters -Key 'safeName'
-                if ($VaultSafe) { $GetPASAccountParameters.safeName = $VaultSafe }
                 try {
-                    $results = @(Get-PASAccount @GetPASAccountParameters | Where-Object { $PSItem.name -eq $Name } | Select-AccountInVaultSafe -SafeName $VaultSafe)
+                    $results = @(Find-AccountByName -Name $Name -SafeName $VaultSafe)
                 } catch {
                     Write-RestError $_ "Failed to look up account '$Name'"
                     return
@@ -402,11 +392,27 @@ function Set-Secret {
 }
 
 function Find-AccountByName {
-    # Exact (case-insensitive) name lookup within an optional safe scope, as Get-Secret resolves names. Throws on lookup failure.
-    param ([string] $Name, [string] $SafeName)
-    $GetPASAccountParameters = @{ search = $Name }
-    if ($SafeName) { $GetPASAccountParameters.safeName = $SafeName }
-    Get-PASAccount @GetPASAccountParameters | Where-Object { $_.name -eq $Name } | Select-AccountInVaultSafe -SafeName $SafeName
+    # Name lookup within an optional safe scope, used by every REST name lookup. Exact (case-insensitive -eq) by default,
+    # -Wildcard matches with -like. Throws on lookup failure.
+    # CyberArk -search is word/field based and can miss an exact name (e.g. '10.150.5.230-root2'), so when the search
+    # yields no match the safe (or, without a safe, every account) is listed and matched client-side.
+    param ([string] $Name, [string] $SafeName, [switch] $Wildcard)
+    $Match = if ($Wildcard) { { $_.name -like $Name } } else { { $_.name -eq $Name } }
+    $Search = $Name
+    if ($Wildcard) {
+        # Search with the longest literal fragment; character classes and backtick escapes make fragments unreliable
+        $Search = $null
+        if ($Name -notmatch '[\[`]') {
+            $Search = [regex]::Split($Name, '[*?\[\]]') | Sort-Object -Property Length -Descending | Select-Object -First 1
+        }
+    }
+    $ListParameters = @{}
+    if ($SafeName) { $ListParameters.safeName = $SafeName }
+    if ($Search) {
+        $Found = @(Get-PASAccount @ListParameters -search $Search | Where-Object $Match | Select-AccountInVaultSafe -SafeName $SafeName)
+        if ($Found.Count -gt 0) { return $Found }
+    }
+    Get-PASAccount @ListParameters | Where-Object $Match | Select-AccountInVaultSafe -SafeName $SafeName
 }
 
 function Get-SanitizedErrorDetail {
