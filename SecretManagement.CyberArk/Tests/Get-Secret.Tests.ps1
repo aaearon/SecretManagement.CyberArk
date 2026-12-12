@@ -309,6 +309,15 @@ Describe 'Get-Secret' {
                 }
             }
 
+            It 'still passes AppID and URL when the vault has a Keys parameter' {
+                $Params = @{ ConnectionType = 'CentralCredentialProvider'; AppID = 'banana'; URL = 'https://banana.com'; Keys = 'ignored' }
+                $null = Get-Secret -Name 'admin' -VaultName $VaultName -AdditionalParameters $Params -WarningAction SilentlyContinue
+                Should -Invoke -CommandName Get-CCPCredential -ModuleName $ExtensionModule.Name -Times 1 -Exactly -ParameterFilter {
+                    $PesterBoundParameters['AppID'] -eq 'banana' -and $PesterBoundParameters['URL'] -eq 'https://banana.com' -and
+                    $PesterBoundParameters['Object'] -eq 'admin'
+                }
+            }
+
             It 'omits switch parameters whose value is false so Get-CCPCredential does not see them bound' {
                 Mock Get-CCPCredential -MockWith ([scriptblock]::Create('$global:CCPBound = @($PesterBoundParameters.Keys);' + (New-ProviderMock CCP 'svc-ccp' 'ccp-pass').ToString())) -ModuleName $ExtensionModule.Name
                 $Params = @{
