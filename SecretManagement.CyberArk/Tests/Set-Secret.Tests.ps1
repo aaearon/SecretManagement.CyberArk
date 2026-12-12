@@ -7,7 +7,7 @@
 
     # Errors Set-Secret itself writes. -ErrorVariable on a direct call also collects inner errors the function caught
     # (PowerShell engine behaviour); SecretManagement runs the extension in a nested pipeline and forwards only these.
-    function Get-OwnError ($Records) { $Records | Where-Object { $_.FullyQualifiedErrorId -like '*WriteErrorException,Set-Secret' } }
+    function Get-OwnError ($Records) { $Records | Where-Object { $_.FullyQualifiedErrorId -like '*WriteErrorException,Set-Secret' -or $_.FullyQualifiedErrorId -like '*WriteErrorException,Write-RestError' } }
 }
 
 AfterAll {
