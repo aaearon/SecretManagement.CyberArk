@@ -515,6 +515,44 @@ Describe 'Set-Secret' {
             "$Own $out" | Should -Not -BeLike '*ab cd ef*'
         }
 
+        It 'withholds a secret with supplementary-plane characters echoed <Case>' -ForEach @(
+            # Rocket U+1F680 is a surrogate pair in UTF-16; 'ab<rocket>cd' is exactly 6 UTF-16 code units
+            @{ Case = 'as decimal entities, whole'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Decimal' }
+            @{ Case = 'as hex entities, whole'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Hex' }
+            @{ Case = 'as decimal entities, fragment'; Secret = "xy$([char]::ConvertFromUtf32(0x1F680))z1$([char]::ConvertFromUtf32(0x1F680))w9"; Part = { param($s) $s.Substring(1, 7) }; Layer = 'Decimal' }
+            @{ Case = 'as hex entities, URL-encoded'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Hex'; Url = $true }
+            @{ Case = 'as JSON surrogate escapes, whole'; Secret = "ab$([char]::ConvertFromUtf32(0x1F680))cd"; Part = { param($s) $s }; Layer = 'Json' }
+            @{ Case = 'as JSON surrogate escapes, fragment, URL-encoded'; Secret = "xy$([char]::ConvertFromUtf32(0x1F680))z1$([char]::ConvertFromUtf32(0x1F680))w9"; Part = { param($s) $s.Substring(1, 7) }; Layer = 'Json'; Url = $true }
+        ) {
+            $Value = & $Part $Secret
+            $Encoded = switch ($Layer) {
+                'Json' { -join ($Value.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ }) }
+                default {
+                    $Sb = [System.Text.StringBuilder]::new()
+                    for ($i = 0; $i -lt $Value.Length; $i++) {
+                        $Cp = [char]::ConvertToUtf32($Value, $i)
+                        if ($Cp -gt 0xFFFF) { $i++ }
+                        $null = if ($Layer -eq 'Hex') { $Sb.AppendFormat('&#x{0:x};', $Cp) } else { $Sb.AppendFormat('&#{0};', $Cp) }
+                    }
+                    $Sb.ToString()
+                }
+            }
+            if ($Url) { $Encoded = [uri]::EscapeDataString($Encoded) }
+            $Text = "[400] Value $Encoded invalid"
+            $S = ConvertTo-SecureString $Secret -AsPlainText -Force
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError $Text) } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $S -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            $Own = "$(Get-OwnError $Err)"
+            $Own | Should -BeLike "Failed to add account 'x': *(HTTP 400, PASWS017E)"
+            $Own | Should -Not -BeLike '*invalid*'
+        }
+
+        It 'keeps an invalid numeric entity as is and still shows a message without the secret' {
+            Mock Add-PASAccount -MockWith { throw (New-PsPasError '[400] Bad &#1114112; and &#xD800; and &#99999999999; here.') } -ModuleName $ExtensionModule.Name
+            Set-Secret -Name 'x' -Secret $Sec -VaultName $VaultName -AdditionalParameters $Vp -Metadata $Meta -ErrorAction SilentlyContinue -ErrorVariable Err
+            "$(Get-OwnError $Err)" | Should -BeExactly "Failed to add account 'x': Bad &#1114112; and &#xD800; and &#99999999999; here. (HTTP 400, PASWS017E)"
+        }
+
         It 'withholds a JSON \u-escaped secret with literal backslashes (<Case>)' -ForEach @(
             # Secrets are literal strings: \n, \t, \\ and A are backslash sequences, not control characters
             @{ Case = 'literal \n, whole'; Secret = 'ab\ndef'; Encode = { param($s) $s } }
