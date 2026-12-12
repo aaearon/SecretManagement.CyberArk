@@ -35,13 +35,9 @@ Branch `aaearon/set-secret-platform-properties`, based on `aaearon/privilege-clo
   `platformAccountProperties` cannot be returned, and flattening it would diverge from the documented input form.
 - Errors: `Write-RestError` always uses `Get-RestErrorDetail`, giving
   `<message>: <CyberArk text> (HTTP <status>, <ErrorCode>)` for all REST errors (status prefix stripped, whitespace
-  collapsed, capped at 500 characters). With `-Secret` (all Set-Secret calls) the text is replaced by
-  `(error message withheld)` when `Test-SecretExposure` finds the secret. It inspects the raw message before any
-  formatting, plus forms repeatedly (4 rounds, chained) URL-decoded, HTML-decoded (incl. numeric/hex entities) and
-  JSON-unescaped in one left-to-right pass (incl. `\uXXXX`, so a decoded backslash never starts another escape), each also with whitespace removed; it searches every form, ignoring case, for every
-  6-character fragment (whole value when shorter) of the secret and of the secret without whitespace, and for the
-  whole secret URL/HTML/JSON/base64 (UTF-8, UTF-16) encoded. Any decoding error withholds the message (fail closed).
-  Codes keep the existing redaction. `-Sanitize` was removed.
+  collapsed, capped at 500 characters). The CyberArk text is shown as is: CyberArk does not echo secret values, and
+  the module never interpolates the secret into its own messages. (An interim secret-exposure scanner with decoding
+  and fragment checks was removed by user decision; `-Sanitize`/`-Secret` and the error-code redaction went with it.)
 - Hashtables with user-chosen keys (Metadata, platform properties, `Get-CaseInsensitiveValue` tables) are read through
   `.psbase.Keys` / `.psbase.Count`: a key named `Keys` or `Count` would otherwise shadow the member (Codex review P2).
 
@@ -49,12 +45,9 @@ Branch `aaearon/set-secret-platform-properties`, based on `aaearon/privilege-clo
 - `Set-Secret.Tests.ps1`: exact keys/values bound on add; container key case variants; core and flat keys not
   copied; empty/no container -> not bound; invalid values (array, hashtable, DateTime, null, SecureString), non-hashtable
   container, duplicate names -> error, nothing called; update -> Set-PASAccount operations (replace/add) then
-  Invoke-PASCPMOperation in that order; property failure -> no secret update; secret failure message; exact error text
-  `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`; echoed secret (verbatim,
-  upper case, partial, URL-encoded, JSON-escaped, base64) withheld; Codex P1 regressions (URL-encoded and double
-  URL-encoded fragment, numeric and hex HTML entities, JSON `\u` escapes, repeated and collapsed whitespace) withheld,
-  while a benign message with backslashes, `%` and entities is still shown; property names `Count`, `Keys`, `Values`,
-  `Item` on add and update, and a Metadata key named `Keys`.
+  Invoke-PASCPMOperation in that order; property failure -> no secret update; secret failure message; exact error texts
+  such as `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`, which never contain
+  the secret; property names `Count`, `Keys`, `Values`, `Item` on add and update, and a Metadata key named `Keys`.
 - `Remove-Secret.Tests.ps1`: CyberArk text in a remove error.
 - `PublicCmdlets.Tests.ps1`: nested Metadata reaches the extension through public Set-Secret.
 

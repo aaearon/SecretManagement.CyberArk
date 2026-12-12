@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Changed
 
-- REST errors include the CyberArk error message next to the HTTP status and error code, for example `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. `Set-Secret` errors previously showed only the status and code; their message is now shown unless it could expose the secret value, in which case it is withheld: the raw message is checked before formatting, also after repeated URL, HTML-entity and JSON decoding and with whitespace ignored, for the secret or any 6-character fragment of it (any case) and its base64 forms; a decoding failure withholds it.
+- REST errors include the CyberArk error message next to the HTTP status and error code, for example `Failed to add account 'x': Missing Mandatory parameter: [URL]. (HTTP 400, PASWS017E)`. `Set-Secret` errors previously showed only the status and code; the CyberArk message is now shown as is (CyberArk does not echo secret values; the module never puts the secret into its own messages).
 - Boolean vault parameters (`SkipCertificateCheck`, `UseDefaultCredentials`, `FailRequestOnPasswordChange`, REST `isUse`) accept only `$true`/`$false`, `1`/`0` or the strings `'true'`/`'false'`/`'1'`/`'0'`. Any other value is rejected with an error and nothing is retrieved.
 - Credential Provider: `Set-AIMConfiguration` is called only when `ClientPath` differs from the current configuration, instead of on every read.
 - The root module manifest exports no commands and declares `CompatiblePSEditions` `Desktop` and `Core`.
